@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""Build a PSO Ep1&2 (GPOE8P) download-quest memory-card save from a quest's .bin and .dat.
+
+usage:
+  python tools/import_quest.py --bin QUEST.bin --dat QUEST.dat SERIAL OUTPUT [options]
+
+SERIAL (the quest is encrypted with the player's serial, so each card only loads its own quests):
+  --serial HEX            the player's 8 hex-digit serial number (the Hunter's License serial)
+  --serial 0 / --offline  for a character with no online serial set
+  --serial-from FILE      read it from a file: a memory card image (.raw), or a character save
+                          (.gci).  A .gci needs the system seed too: give --system SYSTEM.gci or
+                          --serial-seed HEX.  The character save's own CRC is checked, so a wrong
+                          seed is reported rather than giving a bad serial.
+
+OUTPUT (at least one):
+  --gci-dir DIR           write the two .gci files (the .bin and .dat halves) into DIR
+  --card CARD.raw         add the quest to a memory card image (resize_card.py first if it is full)
+
+other:
+  --index N               the even card-file index for the pair (.bin=N, .dat=N+1); default: the
+                          first free pair from 4, or 4 for --gci-dir
+  --title TEXT            the name shown in the GameCube card manager; default: the quest's own name
+  --template REF.gci      copy the banner and icon pictures from an existing quest .gci; without it a
+                          plain placeholder banner and icon are generated (the game does not care)
+
+The on-card format and the ciphers are from zeroz41/pso-decomp; see the download-quest-format note.
+A quest is two card files: the even index holds the .bin (the script, with the quest header), the odd
+holds the .dat (the map and enemy layout). Inputs may be PRS-compressed (the usual form) or raw; the
+tool detects which and compresses raw input. This builds a valid, correctly encrypted save, but only a
+real load on the console or PC can confirm a given quest and serial are accepted."""
+import argparse
+import os
+import random
+import struct
+import subprocess
+import sys
+
+BLOCK = 0x2000
+CARD_HEADER = 0x2048            # sizeof(CardSaveHeader)
+BANNER = 96 * 32 * 2           # RGB5A3 96x32
+ICON = 32 * 32 * 2             # RGB5A3 32x32
+CHAR_FILE = 0x194B0            # sizeof(Pso3CharacterFile)
+CHAR_SERIAL_OFF = 0x193E0      # Pso3CharacterFile.tail.serial_number
+CHAR_CIPHER_SEED_OFF = 0x194AC
+QUEST_FIRST_INDEX = 4
+QUEST_INDEX_LIMIT = 95
+M = 0xFFFFFFFF
+
+
+# ---------------------------------------------------------------- SubtractiveRng (src/pso/system/SubtractiveRng.cpp)
+def _s32(x):
+    x &= M
+    return x - 0x100000000 if x & 0x80000000 else x
+
+
+class Rng:
+    def __init__(self, seed=0):
+        self.table = [0] * 56
+        self.set_seed(seed)
+
+    def set_seed(self, seed):
+        seed = _s32(seed)
+        t = self.table
+        t[55] = seed
+        prev = 1
+        for i in range(1, 55):
+            idx = (21 * i) % 55
+            t[idx] = prev
+            prev = _s32(seed - prev)
+            seed = t[idx]
+        for _ in range(4):
+            self.refill()
+        self.pos = 55
+
+    def refill(self):
+        t = self.table
+        for i in range(1, 25):
+            t[i] = _s32(t[i] - t[i + 31])
+        for i in range(25, 56):
+            t[i] = _s32(t[i] - t[i - 24])
+
+    def next(self):
+        last = self.pos
+        self.pos = last + 1
+        if last + 1 > 55:
+            self.refill()
+            self.pos = 1
+        return self.table[self.pos] & M
+
+    def range(self, x):
+        return ((x * (self.next() >> 16)) >> 16) & 0xFFFF
+
+    def make_shuffle(self):
+        perm = list(range(256))
+        unperm = [0] * 256
+        for i in range(255, -1, -1):
+            idx = self.range(i + 1)
+            v = perm[idx]
+            perm[idx] = perm[i]
+            unperm[v] = i
+            perm[i] = v
+        return perm, unperm
+
+
+def _words(buf, little):
+    n = len(buf) // 4
+    return list(struct.unpack(("<" if little else ">") + "%dI" % n, buf[:n * 4])), n
+
+
+def apply_rng_cipher(buf, seed):      # data[i] = next() - data[i]  (big-endian words; self-inverse)
+    r = Rng(seed)
+    ws, n = _words(buf, False)
+    for i in range(n):
+        ws[i] = (r.next() - ws[i]) & M
+    out = bytearray(buf)
+    out[:n * 4] = struct.pack(">%dI" % n, *ws)
+    return bytes(out)
+
+
+def xor_buffer(buf, seed):            # data[i] ^= next()  (big-endian words)
+    r = Rng(seed)
+    ws, n = _words(buf, False)
+    for i in range(n):
+        ws[i] ^= r.next()
+    out = bytearray(buf)
+    out[:n * 4] = struct.pack(">%dI" % n, *ws)
+    return bytes(out)
+
+
+def crypt_data_be(buf, seed):         # data[i] ^= next()  (little-endian words; the inner PRS cipher)
+    r = Rng(seed)
+    ws, n = _words(buf, True)
+    for i in range(n):
+        ws[i] ^= r.next()
+    out = bytearray(buf)
+    out[:n * 4] = struct.pack("<%dI" % n, *ws)
+    return bytes(out)
+
+
+def shuffle(buf, seed, inverse):
+    r = Rng(seed)
+    perm, unperm = r.make_shuffle()
+    p = unperm if inverse else perm
+    out = bytearray(buf)
+    for blk in range(len(buf) >> 8):
+        base = blk << 8
+        for i in range(256):
+            out[base + p[i]] = buf[base + i]
+    return bytes(out)
+
+
+# ---------------------------------------------------------------- CRC32 (calc_crc32_bitwise / calc_download_crc32)
+def crc32(data):
+    crc = 0xFFFFFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xEDB88320 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFFFFFF
+
+
+# ---------------------------------------------------------------- PRS (src/pso/system/prs.cpp)
+class _PrsW:
+    def __init__(self):
+        self.out = bytearray()
+        self.nb = 0
+        self.ci = 0
+
+    def bit(self, b):
+        if self.nb % 8 == 0:
+            self.ci = len(self.out)
+            self.out.append(0)
+        if b:
+            self.out[self.ci] |= 1 << (self.nb % 8)
+        self.nb += 1
+
+    def byte(self, b):
+        self.out.append(b)
+
+
+def prs_compress(data):
+    """an all-literal PRS stream: correct, a little larger than data (the decoder accepts it)"""
+    w = _PrsW()
+    for b in data:
+        w.bit(1)
+        w.byte(b)
+    w.bit(0)
+    w.bit(1)
+    w.byte(0)
+    w.byte(0)
+    return bytes(w.out)
+
+
+def prs_decompress(src):
+    return _prs(src)[0]
+
+
+def _prs(src):
+    out = bytearray()
+    si = [0]
+    ctrl = [0]
+    bits = [0]
+
+    def rb():
+        b = src[si[0]]
+        si[0] += 1
+        return b
+
+    def cbit():
+        if bits[0] == 0:
+            ctrl[0] = rb()
+            bits[0] = 8
+        bit = ctrl[0] & 1
+        ctrl[0] >>= 1
+        bits[0] -= 1
+        return bit
+
+    while True:
+        while cbit():
+            out.append(rb())
+        if cbit():
+            size = rb()
+            hi = rb()
+            if (hi | size) == 0:
+                break
+            off = (hi << 5) + (size >> 3) - 0x2000
+            size &= 7
+            size = size + 2 if size else rb() + 1
+        else:
+            a = cbit()
+            b = cbit()
+            size = (a << 1) + b + 2
+            off = rb() - 256
+        start = len(out) + off
+        for _ in range(size):
+            out.append(out[start] if 0 <= start < len(out) else 0)
+            start += 1
+    return bytes(out), si[0]
+
+
+def _prs_is_clean(data):
+    """decompress `data` and return the output if the stream ends exactly at the input's end
+    (trailing zero padding allowed); else None. A format check, independent of the ratio."""
+    try:
+        out, consumed = _prs(data)
+    except Exception:
+        return None
+    if consumed > len(data) or any(data[consumed:]):
+        return None
+    return out
+
+
+def sniff_compressed(data, is_bin):
+    """is `data` already PRS-compressed? It must decompress cleanly (the stream ends at the input's
+    end); a .bin must also decompress to a plausible QuestBinHeader. Use --bin-raw/--bin-compressed
+    (etc.) to override when a guess is wrong."""
+    out = _prs_is_clean(data)
+    if out is None or len(out) == 0:
+        return False
+    if is_bin:
+        if len(out) < 0x34:
+            return False
+        code_off, func_off = struct.unpack(">II", out[0:8])
+        if not (0 < code_off <= len(out) and 0 < func_off <= len(out)):
+            return False
+        if out[0x13] not in (0, 1, 2):        # episode
+            return False
+        name = out[0x14:0x34].split(b"\0")[0]
+        if not name:
+            return False
+        try:
+            name.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+        return True
+    return True
+
+
+def _is_compressed(data, force, is_bin):
+    return sniff_compressed(data, is_bin) if force is None else (force == "compressed")
+
+
+# ---------------------------------------------------------------- serial resolution
+def extract_serial_from_character(char_payload, serial_seed):
+    """decrypt a Pso3CharacterFile (decrypt_character_save) and read tail.serial_number.
+    returns (serial_access, serial_string) or raises if the file's CRC does not match."""
+    if len(char_payload) < CHAR_FILE:
+        sys.exit("the character save is %d bytes, shorter than one Pso3CharacterFile (0x194B0)" % len(char_payload))
+    data = char_payload[:CHAR_FILE]
+    data = shuffle(data, serial_seed, inverse=True)
+    data = apply_rng_cipher(data, serial_seed)
+    cipher_seed = struct.unpack(">i", data[CHAR_CIPHER_SEED_OFF:CHAR_CIPHER_SEED_OFF + 4])[0]
+    data = bytearray(data)
+    data[:CHAR_CIPHER_SEED_OFF] = xor_buffer(bytes(data[:CHAR_CIPHER_SEED_OFF]), cipher_seed)
+    stored = struct.unpack(">I", data[0:4])[0]
+    chk = bytearray(data)
+    chk[0:4] = b"\0\0\0\0"
+    if crc32(bytes(chk)) != stored:
+        sys.exit("the character save did not decrypt (CRC mismatch): the system seed is wrong, or this "
+                 "is not a GPOE8P character file")
+    s = bytes(data[CHAR_SERIAL_OFF:CHAR_SERIAL_OFF + 16]).split(b"\0")[0]
+    try:
+        text = s.decode("ascii")
+    except UnicodeDecodeError:
+        sys.exit("the character save decrypted but its serial number is not text")
+    value = 0
+    try:
+        value = int(text, 16) & M if text else 0
+    except ValueError:
+        sys.exit("the character save's serial number %r is not a hex value" % text)
+    return value, text
+
+
+def walk_card_files(card):
+    """yield (name, payload_bytes) for each file on a memory card image (directory + BAT, newest copy)"""
+    if len(card) < 5 * BLOCK or len(card) % BLOCK:
+        sys.exit("the card image is %d bytes, not a memory card" % len(card))
+    nblocks = len(card) // BLOCK
+
+    def pick(a, b, sum_off, sum_len, ctr_off, sum_at):
+        best = None
+        for blk in (a, b):
+            d = card[blk * BLOCK:(blk + 1) * BLOCK]
+            ok = _cardsum(d[sum_off:sum_off + sum_len]) == d[sum_at:sum_at + 4]
+            ctr = struct.unpack(">H", d[ctr_off:ctr_off + 2])[0]
+            ctr = ctr - 0x10000 if ctr & 0x8000 else ctr
+            if ok and (best is None or ctr > best[1]):
+                best = (d, ctr)
+        if best is None:
+            sys.exit("the card's directory or allocation table is damaged")
+        return best[0]
+
+    dirb = pick(1, 2, 0, 0x1FFC, 0x1FFA, 0x1FFC)
+    bat = pick(3, 4, 4, 0x1FFC, 4, 0)
+    for n in range(127):
+        e = dirb[n * 0x40:(n + 1) * 0x40]
+        if e[0:4] == b"\xff\xff\xff\xff":
+            continue
+        name = bytes(e[8:0x28]).split(b"\0")[0]
+        first = struct.unpack(">H", e[0x36:0x38])[0]
+        count = struct.unpack(">H", e[0x38:0x3A])[0]
+        data = bytearray()
+        blk = first
+        for _ in range(count):
+            data += card[blk * BLOCK:(blk + 1) * BLOCK]
+            blk = struct.unpack(">H", bat[0x0A + (blk - 5) * 2:0x0C + (blk - 5) * 2])[0]
+            if blk == 0xFFFF or blk == 0:
+                break
+        yield name, bytes(data)
+
+
+def _cardsum(data):
+    c1 = c2 = 0
+    for i in range(0, len(data), 2):
+        w = (data[i] << 8) | data[i + 1]
+        c1 = (c1 + w) & 0xFFFF
+        c2 = (c2 + (~w & 0xFFFF)) & 0xFFFF
+    if c1 == 0xFFFF:
+        c1 = 0
+    if c2 == 0xFFFF:
+        c2 = 0
+    return struct.pack(">HH", c1, c2)
+
+
+def system_serial_seed(system_payload):
+    # SystemSaveData.serial_seed at 0x118 (the payload after the CardSaveHeader)
+    if len(system_payload) < 0x11C:
+        sys.exit("the system save is too short")
+    return struct.unpack(">i", system_payload[0x118:0x11C])[0]
+
+
+def payload_of(gci_or_payload):
+    """the save payload: strip a .gci's directory entry (0x40) and CardSaveHeader (0x2048)"""
+    b = gci_or_payload
+    return b[0x40 + CARD_HEADER:] if len(b) > 0x40 + CARD_HEADER else b
+
+
+def resolve_serial(args):
+    if args.offline:
+        return 0, "0"
+    if args.serial is not None:
+        text = args.serial.strip().lower().replace("0x", "")
+        if text in ("", "0"):
+            return 0, "0"
+        try:
+            return int(text, 16) & M, text
+        except ValueError:
+            sys.exit("--serial %r is not a hex number" % args.serial)
+    if args.serial_from:
+        blob = open(args.serial_from, "rb").read()
+        is_gci = blob[0:4] == b"GPOE"
+        if not is_gci and len(blob) >= 5 * BLOCK and len(blob) % BLOCK == 0:
+            # a whole memory card image: find its system and character files
+            files = dict(walk_card_files(blob))
+            sysf = files.get(b"PSO_SYSTEM")
+            charf = files.get(b"PSO3_CHARACTER")
+            if charf is None:
+                sys.exit("no PSO3_CHARACTER file on the card; pass --serial, or a character .gci to --serial-from")
+            seed = args.serial_seed
+            if seed is None and sysf is not None:
+                seed = system_serial_seed(sysf[CARD_HEADER:])
+            if seed is None:
+                sys.exit("no PSO_SYSTEM file on the card to read the seed from; pass --serial-seed HEX")
+            return extract_serial_from_character(charf[CARD_HEADER:], seed)
+        # otherwise a single .gci: a character save needs the system seed
+        seed = args.serial_seed
+        if seed is None and args.system:
+            seed = system_serial_seed(payload_of(open(args.system, "rb").read()))
+        if seed is None:
+            sys.exit("a character .gci needs the system seed: add --system SYSTEM.gci or --serial-seed HEX")
+        return extract_serial_from_character(payload_of(blob), seed)
+    sys.exit("give a serial: --serial HEX, --offline, or --serial-from FILE")
+
+
+# ---------------------------------------------------------------- build the save
+def build_inner(component, force=None, is_bin=False):
+    """the QuestDownloadFile bytes: [decompressed_size LE][seed LE][PRS data, crypted with seed]"""
+    compressed = _is_compressed(component, force, is_bin)
+    if compressed:
+        prs = component
+        dec_size = len(prs_decompress(component))
+    else:
+        prs = prs_compress(component)
+        dec_size = len(component)
+    seed = random.getrandbits(32)
+    enc = crypt_data_be(prs.ljust((len(prs) + 3) // 4 * 4, b"\0"), seed)
+    return struct.pack("<I", dec_size) + struct.pack("<I", seed) + enc
+
+
+def build_payload(inner, serial):
+    """encrypt_download_data: [s0][crc32][inner] shuffled and ciphered with the serial"""
+    s0 = random.getrandbits(32)
+    payload = bytearray(struct.pack(">I", s0) + b"\0\0\0\0" + inner)
+    if len(payload) % 4:
+        payload += b"\0" * (4 - len(payload) % 4)
+    size = len(payload)
+    payload[4:8] = struct.pack(">I", crc32(bytes(payload)))
+    payload = payload[:4] + bytearray(xor_buffer(bytes(payload[4:]), s0))
+    payload = apply_rng_cipher(bytes(payload), serial)
+    payload = shuffle(payload, serial, inverse=False)
+    return bytes(payload), size
+
+
+def placeholder_banner_icon():
+    def grad(w, h):
+        px = bytearray()
+        for y in range(h):
+            for x in range(w):
+                v = 0x8000 | ((x * 31 // w) << 10) | ((y * 31 // h) << 5) | 0x0F
+                px += struct.pack(">H", v)
+        return bytes(px)
+    return grad(96, 32), grad(32, 32)
+
+
+def build_card_file(payload, size, title, comment, banner, icon):
+    h = bytearray(CARD_HEADER)
+    h[0:32] = title.encode("ascii", "replace")[:32].ljust(32, b"\0")
+    h[32:64] = comment.encode("ascii", "replace")[:32].ljust(32, b"\0")
+    h[0x40:0x40 + BANNER] = banner[:BANNER].ljust(BANNER, b"\0")
+    h[0x1840:0x1840 + ICON] = icon[:ICON].ljust(ICON, b"\0")
+    h[0x2040:0x2044] = struct.pack(">i", size)
+    h[0x2044:0x2048] = b"\0\0\0\0"
+    h[0x2044:0x2048] = struct.pack(">I", crc32(bytes(h)))
+    blocks = (size + CARD_HEADER + BLOCK - 1) // BLOCK
+    data = bytes(h) + payload
+    data = data.ljust(blocks * BLOCK, b"\0")
+    return data, blocks
+
+
+def build_gci(name, data, blocks, template):
+    ent = bytearray(b"\xff" * 0x40)
+    ent[0:4] = b"GPOE"
+    ent[4:6] = b"8P"
+    ent[7] = 2                                   # banner format: RGB5A3
+    ent[8:0x28] = name.encode().ljust(0x20, b"\0")
+    ent[0x28:0x2C] = struct.pack(">I", 0)        # modification time (seconds since 2000); 0 is fine
+    ent[0x2C:0x30] = struct.pack(">I", 0x40)     # image (banner/icon) offset
+    ent[0x30:0x32] = struct.pack(">H", 2)        # icon 0: RGB5A3
+    ent[0x32:0x34] = struct.pack(">H", 0)        # icon animation / speed
+    ent[0x34:0x36] = struct.pack(">H", 0)
+    ent[0x36:0x38] = struct.pack(">H", 0)        # first block (import_gci assigns the real one)
+    ent[0x38:0x3A] = struct.pack(">H", blocks)
+    ent[0x3A:0x3C] = struct.pack(">H", 0xFFFF)
+    ent[0x3C:0x40] = struct.pack(">I", 0)        # comment offset
+    if template is not None:
+        t = template[:0x40]
+        for a, b in ((0x2C, 0x30), (0x30, 0x32)):   # keep the image-format fields from the template
+            ent[a:b] = t[a:b]
+    return bytes(ent) + data
+
+
+def load_component(path, force):
+    return open(path, "rb").read()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--bin", required=True, help="the quest .bin (script)")
+    ap.add_argument("--dat", required=True, help="the quest .dat (map and enemies)")
+    ap.add_argument("--serial", help="the player's serial number, 8 hex digits")
+    ap.add_argument("--offline", action="store_true", help="serial 0 (a character with no online serial)")
+    ap.add_argument("--serial-from", help="read the serial from a card .raw or a character .gci")
+    ap.add_argument("--serial-seed", type=lambda s: int(s, 16), help="the system serial seed, for a character .gci")
+    ap.add_argument("--system", help="a system .gci, to read the serial seed from, for a character .gci")
+    ap.add_argument("--gci-dir", help="write the two .gci files here")
+    ap.add_argument("--card", help="add the quest to this memory card image")
+    ap.add_argument("--index", type=int, help="even card-file index for the pair (.bin=N, .dat=N+1)")
+    ap.add_argument("--title", help="name shown in the card manager (default: the quest's own name)")
+    ap.add_argument("--template", help="copy the banner and icon from this .gci")
+    ap.add_argument("--bin-compressed", dest="binc", action="store_const", const="compressed")
+    ap.add_argument("--bin-raw", dest="binc", action="store_const", const="raw")
+    ap.add_argument("--dat-compressed", dest="datc", action="store_const", const="compressed")
+    ap.add_argument("--dat-raw", dest="datc", action="store_const", const="raw")
+    args = ap.parse_args()
+
+    if not args.gci_dir and not args.card:
+        sys.exit("give an output: --gci-dir DIR and/or --card CARD.raw")
+
+    serial, serial_text = resolve_serial(args)
+    print("serial: %s (0x%08x)" % (serial_text, serial))
+
+    binb = load_component(args.bin, args.binc)
+    datb = load_component(args.dat, args.datc)
+
+    # the quest name, from the decompressed .bin header (QuestBinHeader.name at 0x14)
+    bin_plain = prs_decompress(binb) if _is_compressed(binb, args.binc, True) else binb
+    quest_name = ""
+    if len(bin_plain) >= 0x34:
+        quest_name = bytes(bin_plain[0x14:0x34]).split(b"\0")[0].decode("ascii", "replace")
+    title = args.title or (quest_name if quest_name else "DOWNLOAD QUEST")
+
+    banner, icon = placeholder_banner_icon()
+    template = open(args.template, "rb").read() if args.template else None
+    if template is not None:
+        banner = template[0x40 + 0x40:0x40 + 0x40 + BANNER]
+        icon = template[0x40 + 0x40 + BANNER:0x40 + 0x40 + BANNER + ICON]
+
+    components = [("bin", binb, args.binc, True), ("dat", datb, args.datc, False)]
+    built = []
+    for kind, comp, force, is_bin in components:
+        inner = build_inner(comp, force, is_bin)
+        payload, size = build_payload(inner, serial)
+        data, blocks = build_card_file(payload, size, "PSO EPISODE I & II", title[:31], banner, icon)
+        built.append((kind, data, blocks))
+
+    # choose the even/odd index pair
+    index = args.index
+    if args.card:
+        card = bytearray(open(args.card, "rb").read())
+        used = {n for n, _ in walk_card_files(bytes(card))}
+        if index is None:
+            index = QUEST_FIRST_INDEX
+            while index < QUEST_INDEX_LIMIT:
+                a = ("PSO______0%02d" % index).encode()
+                b = ("PSO______0%02d" % (index + 1)).encode()
+                if a not in used and b not in used:
+                    break
+                index += 2
+            else:
+                sys.exit("no free quest-file pair on the card (it may be full; try resize_card.py)")
+    if index is None:
+        index = QUEST_FIRST_INDEX
+
+    names = ["PSO______0%02d" % index, "PSO______0%02d" % (index + 1)]
+    print("quest: %r  ->  %s (.bin, %d blocks) + %s (.dat, %d blocks)"
+          % (quest_name, names[0], built[0][2], names[1], built[1][2]))
+
+    gcis = []
+    for (kind, data, blocks), name in zip(built, names):
+        gcis.append((name, build_gci(name, data, blocks, template)))
+
+    if args.gci_dir:
+        os.makedirs(args.gci_dir, exist_ok=True)
+        for name, gci in gcis:
+            out = os.path.join(args.gci_dir, "8P-GPOE-%s_00.gci" % name)
+            open(out, "wb").write(gci)
+            print("  wrote %s" % out)
+
+    if args.card:
+        tmp = []
+        for name, gci in gcis:
+            p = os.path.join(os.path.dirname(os.path.abspath(args.card)) or ".", ".%s.tmp.gci" % name)
+            open(p, "wb").write(gci)
+            tmp.append(p)
+        imp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "import_gci.py")
+        r = subprocess.run([sys.executable, "-I", imp, args.card] + tmp)
+        for p in tmp:
+            os.remove(p)
+        if r.returncode != 0:
+            sys.exit("import into the card failed")
+
+    print("RESULT: built quest %r for serial 0x%08x" % (quest_name or title, serial))
+
+
+if __name__ == "__main__":
+    main()

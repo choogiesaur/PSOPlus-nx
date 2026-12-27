@@ -1,5 +1,37 @@
 # Progress log (newest first)
 
+## 2026-12-26: Larger memory cards (up to 64 Mbit) and a download-quest importer (not yet tested on the console)
+
+Two pieces of work on the download-quest-importer branch, both verified on the host but not yet run in the game.
+
+Larger memory cards (committed 8b5b530). The runtime hardcoded a 4 Mbit / 512 KiB card and masked every
+address with (CARD_SIZE - 1), so a bigger card file was unsafe: the game saw only 59 blocks, the first save
+truncated the file, and a block above 63 wrapped onto the header and directories. exi.c now takes the card size
+from its file at init (a legal power-of-two size, 4 to 64 Mbit, loads as is; anything else formats a fresh 4 Mbit
+card) and keeps it per-card; the masks, the ID command, the format routine and the file read/write paths all use
+it, and the two 512 KiB static snapshot buffers become heap buffers sized to the card. Existing 4 Mbit cards and
+the fresh-in-memory card (online, perf) are unchanged. tools/resize_card.py grows an existing card to a larger
+size without moving any save (header size field, BAT free count, checksums, then 0xFF blocks appended; growing
+only). Evidence: on synthetic cards, format at 4 Mbit then resize to 64 Mbit and confirm the header and both
+directory and BAT copies pass their checksums, the free count is right (1019 empty, or fewer with a file), an
+existing file's block chain survives, and import_gci.py then places a new file and leaves the card valid.
+
+Download-quest importer (tools/import_quest.py, not yet committed at the time of writing). Reverse-engineered the
+on-card download-quest format from zeroz41/pso-decomp and verified the outer CardSaveHeader CRC byte-exact on the
+owner's real Slime Anarchy quest files and his system file. A quest is two card files (even index = .bin with the
+QuestBinHeader, odd = .dat). The payload is PRS-compressed, then an inner SubtractiveRng cipher keyed by a per-file
+seed, then wrapped with [seed][CRC] and an outer shuffle plus two SubtractiveRng passes keyed by the player's
+serial number (sscanf of the online serial as %08x), so a card only loads its own quests. The tool takes a .bin and
+.dat (PRS-compressed or raw, auto-detected with overrides), encrypts with a serial given as --serial HEX, --offline
+(0), or --serial-from a card .raw or character .gci (the system serial seed decrypts the character save, whose own
+CRC is checked), and writes the two .gci files and/or injects them into a card image via import_gci.py. Evidence:
+a build-then-decrypt round-trip through the game's exact load algorithm (unshuffle, the two ciphers, the checksum,
+decrypt_quest_data, PRS) recovers the original .bin and .dat byte-for-byte with the quest name intact and a valid
+checksum; a wrong serial fails; serial extraction from a synthetic encrypted character file and from an assembled
+card both recover the serial, and a wrong seed is rejected by the character CRC. The owner's 2020 quest files did
+not decrypt with his current system file's serial material, consistent with his note that they are an older save.
+The remaining check is a real load on the console or PC, which needs the owner's current serial.
+
 ## 2026-12-01: Release 1.2.0 (much faster Episode II, right stick camera, the port menu pauses offline)
 
 - Speed test 4 (37c5f64) on the console: the graphics benchmark replay of the VR Temple boss at stock clocks went
