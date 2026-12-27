@@ -6,11 +6,17 @@ usage:
 
 SERIAL (the quest is encrypted with the player's serial, so each card only loads its own quests):
   --serial NUMBER         the player's serial number in decimal, as the game shows it (Hunter's License)
-  --serial 0 / --offline  for a character with no online serial set
-  --serial-from FILE      read it from a file: a memory card image (.raw), or a character save
-                          (.gci).  A .gci needs the system seed too: give --system SYSTEM.gci or
-                          --serial-seed HEX.  The character save's own CRC is checked, so a wrong
-                          seed is reported rather than giving a bad serial.
+  --offline               serial 0, for a character with no online serial set
+  --serial-from FILE      read it from a file, any of:
+                            a card image (.raw) - the system and character files are found within;
+                            a character save (PSO3_CHARACTER .gci) - also give the system seed with
+                              --system SYSTEM.gci (or --serial-seed HEX);
+                            a system save (PSO_SYSTEM .gci) alone - its seed is used as a fallback
+                              (the real serial lives in the character save, so pass the .raw or the
+                              character .gci when you can).
+                          The authoritative serial is the one in the character save; its CRC is
+                          checked, so a wrong seed is reported rather than giving a bad serial.
+  --system FILE           a system .gci (or .raw), to supply the seed alongside a character .gci
 
 OUTPUT (at least one):
   --gci-dir DIR           write the two .gci files (the .bin and .dat halves) into DIR
@@ -369,10 +375,37 @@ def system_serial_seed(system_payload):
     return struct.unpack(">i", system_payload[0x118:0x11C])[0]
 
 
-def payload_of(gci_or_payload):
-    """the save payload: strip a .gci's directory entry (0x40) and CardSaveHeader (0x2048)"""
-    b = gci_or_payload
-    return b[0x40 + CARD_HEADER:] if len(b) > 0x40 + CARD_HEADER else b
+def gci_name_and_payload(blob):
+    """a .gci's internal file name and its save payload (after the 0x40 entry and CardSaveHeader)"""
+    name = bytes(blob[8:0x28]).split(b"\0")[0]
+    return name, blob[0x40 + CARD_HEADER:]
+
+
+def gather_serial_sources(paths, seed):
+    """from any mix of card .raw images, system .gci and character .gci, collect the system serial
+    seed and the (encrypted) character payload. The authoritative download serial lives in the
+    character save; the system file only holds the seed that decrypts it."""
+    char_payload = None
+    for path in paths:
+        blob = open(path, "rb").read()
+        if blob[0:4] == b"GPOE":                       # a .gci save
+            name, payload = gci_name_and_payload(blob)
+            if name == b"PSO_SYSTEM":
+                seed = system_serial_seed(payload) if seed is None else seed
+            elif name == b"PSO3_CHARACTER":
+                char_payload = payload
+            else:
+                sys.exit("%s is a %s save; give a system (PSO_SYSTEM) or character (PSO3_CHARACTER) .gci, "
+                         "or a card .raw" % (path, name.decode("ascii", "replace")))
+        elif len(blob) >= 5 * BLOCK and len(blob) % BLOCK == 0:   # a memory card image
+            files = dict(walk_card_files(blob))
+            if seed is None and b"PSO_SYSTEM" in files:
+                seed = system_serial_seed(files[b"PSO_SYSTEM"][CARD_HEADER:])
+            if b"PSO3_CHARACTER" in files:
+                char_payload = files[b"PSO3_CHARACTER"][CARD_HEADER:]
+        else:
+            sys.exit("%s is neither a .gci save nor a memory card image" % path)
+    return seed, char_payload
 
 
 def resolve_serial(args):
@@ -385,30 +418,33 @@ def resolve_serial(args):
         except ValueError:
             sys.exit("--serial %r is not a decimal number (enter the serial as the game shows it)" % args.serial)
         return value, text
-    if args.serial_from:
-        blob = open(args.serial_from, "rb").read()
-        is_gci = blob[0:4] == b"GPOE"
-        if not is_gci and len(blob) >= 5 * BLOCK and len(blob) % BLOCK == 0:
-            # a whole memory card image: find its system and character files
-            files = dict(walk_card_files(blob))
-            sysf = files.get(b"PSO_SYSTEM")
-            charf = files.get(b"PSO3_CHARACTER")
-            if charf is None:
-                sys.exit("no PSO3_CHARACTER file on the card; pass --serial, or a character .gci to --serial-from")
-            seed = args.serial_seed
-            if seed is None and sysf is not None:
-                seed = system_serial_seed(sysf[CARD_HEADER:])
-            if seed is None:
-                sys.exit("no PSO_SYSTEM file on the card to read the seed from; pass --serial-seed HEX")
-            return extract_serial_from_character(charf[CARD_HEADER:], seed)
-        # otherwise a single .gci: a character save needs the system seed
-        seed = args.serial_seed
-        if seed is None and args.system:
-            seed = system_serial_seed(payload_of(open(args.system, "rb").read()))
+
+    paths = [p for p in (args.serial_from, args.system) if p]
+    if not paths and args.serial_seed is None:
+        sys.exit("give a serial: --serial NUMBER, --offline, or --serial-from a card .raw / system / character .gci")
+    seed, char_payload = gather_serial_sources(paths, args.serial_seed)
+
+    if char_payload is not None:
         if seed is None:
-            sys.exit("a character .gci needs the system seed: add --system SYSTEM.gci or --serial-seed HEX")
-        return extract_serial_from_character(payload_of(blob), seed)
-    sys.exit("give a serial: --serial HEX, --offline, or --serial-from FILE")
+            sys.exit("a character save needs the system seed: also pass the card .raw or the system .gci "
+                     "(--system), or --serial-seed HEX")
+        value, text = extract_serial_from_character(char_payload, seed)
+        print("  serial read from the character save")
+        if (seed & M) != value:
+            print("  (the system seed is %u / 0x%08x; the character's own serial is used)" % (seed & M, seed & M))
+        return value, text
+
+    if seed is not None:
+        # only a system file: the game's download seed is the character's online serial, which is not
+        # in the system file. Fall back to the system seed and say so; a load test (or passing the
+        # card .raw / character .gci) is the way to be sure.
+        print("  no character save given; using the system serial seed %u (0x%08x) as the serial."
+              % (seed & M, seed & M))
+        print("  if the quest will not load, pass your card .raw or character .gci so the real serial")
+        print("  can be read from the character save, or give it with --serial NUMBER.")
+        return seed & M, str(seed & M)
+
+    sys.exit("could not determine the serial from %s" % ", ".join(paths))
 
 
 # ---------------------------------------------------------------- build the save
@@ -498,9 +534,9 @@ def main():
     ap.add_argument("--dat", required=True, help="the quest .dat (map and enemies)")
     ap.add_argument("--serial", help="the player's serial number in decimal, as the game shows it")
     ap.add_argument("--offline", action="store_true", help="serial 0 (a character with no online serial)")
-    ap.add_argument("--serial-from", help="read the serial from a card .raw or a character .gci")
-    ap.add_argument("--serial-seed", type=lambda s: int(s, 16), help="the system serial seed, for a character .gci")
-    ap.add_argument("--system", help="a system .gci, to read the serial seed from, for a character .gci")
+    ap.add_argument("--serial-from", help="read the serial from a card .raw, or a character or system .gci")
+    ap.add_argument("--serial-seed", type=lambda s: int(s, 16), help="the system serial seed in hex, for a character .gci")
+    ap.add_argument("--system", help="a system .gci or card .raw, to supply the seed for a character .gci")
     ap.add_argument("--gci-dir", help="write the two .gci files here")
     ap.add_argument("--card", help="add the quest to this memory card image")
     ap.add_argument("--index", type=int, help="even card-file index for the pair (.bin=N, .dat=N+1)")
