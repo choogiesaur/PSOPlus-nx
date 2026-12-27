@@ -5,7 +5,7 @@ usage:
   python tools/import_quest.py --bin QUEST.bin --dat QUEST.dat SERIAL OUTPUT [options]
 
 SERIAL (the quest is encrypted with the player's serial, so each card only loads its own quests):
-  --serial HEX            the player's 8 hex-digit serial number (the Hunter's License serial)
+  --serial NUMBER         the player's serial number in decimal, as the game shows it (Hunter's License)
   --serial 0 / --offline  for a character with no online serial set
   --serial-from FILE      read it from a file: a memory card image (.raw), or a character save
                           (.gci).  A .gci needs the system seed too: give --system SYSTEM.gci or
@@ -379,13 +379,12 @@ def resolve_serial(args):
     if args.offline:
         return 0, "0"
     if args.serial is not None:
-        text = args.serial.strip().lower().replace("0x", "")
-        if text in ("", "0"):
-            return 0, "0"
+        text = args.serial.strip()
         try:
-            return int(text, 16) & M, text
+            value = int(text, 10) & M       # the decimal serial as read off the Hunter's License
         except ValueError:
-            sys.exit("--serial %r is not a hex number" % args.serial)
+            sys.exit("--serial %r is not a decimal number (enter the serial as the game shows it)" % args.serial)
+        return value, text
     if args.serial_from:
         blob = open(args.serial_from, "rb").read()
         is_gci = blob[0:4] == b"GPOE"
@@ -497,7 +496,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--bin", required=True, help="the quest .bin (script)")
     ap.add_argument("--dat", required=True, help="the quest .dat (map and enemies)")
-    ap.add_argument("--serial", help="the player's serial number, 8 hex digits")
+    ap.add_argument("--serial", help="the player's serial number in decimal, as the game shows it")
     ap.add_argument("--offline", action="store_true", help="serial 0 (a character with no online serial)")
     ap.add_argument("--serial-from", help="read the serial from a card .raw or a character .gci")
     ap.add_argument("--serial-seed", type=lambda s: int(s, 16), help="the system serial seed, for a character .gci")
@@ -516,8 +515,8 @@ def main():
     if not args.gci_dir and not args.card:
         sys.exit("give an output: --gci-dir DIR and/or --card CARD.raw")
 
-    serial, serial_text = resolve_serial(args)
-    print("serial: %s (0x%08x)" % (serial_text, serial))
+    serial, _ = resolve_serial(args)
+    print("serial: %u (0x%08x)" % (serial, serial))
 
     binb = load_component(args.bin, args.binc)
     datb = load_component(args.dat, args.datc)
