@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Build a PSO Ep1&2 (GPOE8P) download-quest memory-card save from a quest's .bin and .dat.
+"""Build a PSO Ep1&2 (GPOE8P) download-quest memory-card save from a quest's .bin and .dat, or .qst.
 
 usage:
   python tools/import_quest.py --bin QUEST.bin --dat QUEST.dat SERIAL OUTPUT [options]
+  python tools/import_quest.py --qst QUEST.qst SERIAL OUTPUT [options]
+
+INPUT (one of):
+  --bin FILE --dat FILE   the quest's two files (the usual form; PRS-compressed or raw)
+  --qst FILE              a GameCube quest .qst that bundles the .bin and .dat (online or download)
 
 SERIAL (the quest is encrypted with the player's serial, so each card only loads its own quests):
   --serial NUMBER         the player's serial number in decimal, as the game shows it (Hunter's License)
   --offline               serial 0, for a character with no online serial set
-  --serial-from FILE      read it from a file, any of:
+  --serial-from FILE      read it from a file, either:
                             a card image (.raw) - the system and character files are found within;
                             a character save (PSO3_CHARACTER .gci) - also give the system seed with
-                              --system SYSTEM.gci (or --serial-seed HEX);
-                            a system save (PSO_SYSTEM .gci) alone - its seed is used as a fallback
-                              (the real serial lives in the character save, so pass the .raw or the
-                              character .gci when you can).
-                          The authoritative serial is the one in the character save; its CRC is
-                          checked, so a wrong seed is reported rather than giving a bad serial.
-  --system FILE           a system .gci (or .raw), to supply the seed alongside a character .gci
+                              --system SYSTEM.gci (or --serial-seed HEX).
+                          The serial lives in the character save (the system file only holds the
+                          seed that decrypts it), so a system .gci on its own is not enough.  The
+                          character save's CRC is checked, so a wrong seed is reported rather than
+                          giving a bad serial.
+  --system FILE           a system .gci (or .raw), to supply the seed for a character .gci
 
 OUTPUT (at least one):
   --gci-dir DIR           write the two .gci files (the .bin and .dat halves) into DIR
@@ -434,17 +438,11 @@ def resolve_serial(args):
             print("  (the system seed is %u / 0x%08x; the character's own serial is used)" % (seed & M, seed & M))
         return value, text
 
-    if seed is not None:
-        # only a system file: the game's download seed is the character's online serial, which is not
-        # in the system file. Fall back to the system seed and say so; a load test (or passing the
-        # card .raw / character .gci) is the way to be sure.
-        print("  no character save given; using the system serial seed %u (0x%08x) as the serial."
-              % (seed & M, seed & M))
-        print("  if the quest will not load, pass your card .raw or character .gci so the real serial")
-        print("  can be read from the character save, or give it with --serial NUMBER.")
-        return seed & M, str(seed & M)
-
-    sys.exit("could not determine the serial from %s" % ", ".join(paths))
+    # Only a system file (or seed) was given. The download serial is the online serial in the
+    # character save, which a system file does not hold, so this is not enough on its own.
+    sys.exit("a system file only holds the seed that decrypts the character save, not the serial "
+             "itself. Pass your card .raw or your character .gci (with the system file for its seed), "
+             "or give the serial directly with --serial NUMBER.")
 
 
 # ---------------------------------------------------------------- build the save
@@ -524,14 +522,85 @@ def build_gci(name, data, blocks, template):
     return bytes(ent) + data
 
 
+def decode_dlq(blob):
+    """decode one download-quest file (PSODownloadQuestHeader + V2-encrypted PRS) from a download .qst,
+    returning the PRS-compressed quest file. size and seed are little-endian; the cipher is the inner
+    PRS cipher (crypt_data_be), the same one build_inner uses the other way round."""
+    if len(blob) < 8:
+        sys.exit("a download-quest file in the .qst is too short")
+    dec_size = struct.unpack("<I", blob[0:4])[0]
+    seed = struct.unpack("<I", blob[4:8])[0]
+    body = bytes(blob[8:])
+    pad = (-len(body)) % 4                        # V2 encryption works on whole 32-bit words
+    out = crypt_data_be(body + b"\x00" * pad, seed)[:len(body)]
+    try:
+        ok = len(prs_decompress(out)) == dec_size
+    except Exception:
+        ok = False
+    if not ok:
+        sys.exit("a download-quest file in the .qst did not decode (wrong .qst format or corrupt)")
+    return out
+
+
+def parse_qst(data):
+    """pull the quest files out of a GameCube/DC quest .qst. A .qst is a stream of the file-transfer
+    commands the server would send: an open-file command (0x44 online / 0xA6 download) that names a
+    file and its size, then write-file chunks (0x13 / 0xA7) of up to 0x400 bytes. Returns
+    {internal_name: assembled_bytes} and whether it is a download .qst."""
+    if len(data) < 4 or data[0] not in (0x44, 0xA6) or struct.unpack("<H", data[2:4])[0] != 0x3C:
+        sys.exit("not a GameCube/DC quest .qst (expected an open-file command of size 0x3C at the "
+                 "start); PC, Blue Burst and Xbox .qst are not supported")
+    download = data[0] == 0xA6
+    OPEN, WRITE = 0x38, 0x414                      # sizeof the GC open-file and write-file commands
+    files = {}                                     # name -> {"size": total, "blocks": [(index, bytes)]}
+    pos, n = 0, len(data)
+    while pos + 4 <= n:
+        cmd, flag = data[pos], data[pos + 1]
+        if cmd in (0x44, 0xA6):
+            body = data[pos + 4:pos + 4 + OPEN]
+            if len(body) < OPEN:
+                break
+            name = bytes(body[0x24:0x34]).split(b"\x00")[0].decode("ascii", "replace")
+            size = struct.unpack("<I", body[0x34:0x38])[0]
+            files.setdefault(name, {"size": size, "blocks": []})
+            pos += 4 + OPEN
+        elif cmd in (0x13, 0xA7):
+            body = data[pos + 4:pos + 4 + WRITE]
+            if len(body) < WRITE:
+                break
+            name = bytes(body[0x00:0x10]).split(b"\x00")[0].decode("ascii", "replace")
+            dsize = struct.unpack("<I", body[0x410:0x414])[0]
+            if dsize > 0x400:
+                sys.exit("a .qst write command has a bad chunk size (0x%x)" % dsize)
+            f = files.get(name)
+            if f is None:
+                sys.exit("the .qst writes to a file %r it never opened" % name)
+            f["blocks"].append((flag, bytes(body[0x10:0x10 + dsize])))
+            pos += 4 + WRITE
+        else:
+            sys.exit("unexpected command 0x%02x in the .qst at offset %d" % (cmd, pos))
+        pos = (pos + 3) & ~3                        # commands are 4-byte aligned
+    out = {}
+    for name, f in files.items():
+        if any(i != 0 for i, _ in f["blocks"]):     # chunks carry their index: place each one
+            buf = bytearray(f["size"])
+            for i, ch in f["blocks"]:
+                buf[i * 0x400:i * 0x400 + len(ch)] = ch
+            out[name] = bytes(buf[:f["size"]])
+        else:                                       # all-zero indexes: keep them in source order
+            out[name] = b"".join(ch for _, ch in f["blocks"])[:f["size"]]
+    return out, download
+
+
 def load_component(path, force):
     return open(path, "rb").read()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--bin", required=True, help="the quest .bin (script)")
-    ap.add_argument("--dat", required=True, help="the quest .dat (map and enemies)")
+    ap.add_argument("--qst", help="a GameCube quest .qst (bundles the .bin and .dat); use instead of --bin/--dat")
+    ap.add_argument("--bin", help="the quest .bin (script)")
+    ap.add_argument("--dat", help="the quest .dat (map and enemies)")
     ap.add_argument("--serial", help="the player's serial number in decimal, as the game shows it")
     ap.add_argument("--offline", action="store_true", help="serial 0 (a character with no online serial)")
     ap.add_argument("--serial-from", help="read the serial from a card .raw, or a character or system .gci")
@@ -550,12 +619,30 @@ def main():
 
     if not args.gci_dir and not args.card:
         sys.exit("give an output: --gci-dir DIR and/or --card CARD.raw")
+    if args.qst and (args.bin or args.dat):
+        sys.exit("give either --qst, or --bin and --dat, not both")
+    if not args.qst and not (args.bin and args.dat):
+        sys.exit("give the quest: --qst QUEST.qst, or both --bin FILE and --dat FILE")
 
     serial, _ = resolve_serial(args)
     print("serial: %u (0x%08x)" % (serial, serial))
 
-    binb = load_component(args.bin, args.binc)
-    datb = load_component(args.dat, args.datc)
+    if args.qst:
+        qfiles, download = parse_qst(open(args.qst, "rb").read())
+        binname = next((k for k in qfiles if k.lower().endswith(".bin")), None)
+        datname = next((k for k in qfiles if k.lower().endswith(".dat")), None)
+        if not binname or not datname:
+            sys.exit("the .qst does not hold both a .bin and a .dat (found: %s)"
+                     % (", ".join(sorted(qfiles)) or "nothing"))
+        binb, datb = qfiles[binname], qfiles[datname]
+        if download:                               # download .qst: files are V2-encrypted, decode them
+            binb, datb = decode_dlq(binb), decode_dlq(datb)
+        args.binc = args.datc = "compressed"       # the files pulled from a .qst are PRS-compressed
+        print("qst: %s (%s quest)  ->  %s + %s"
+              % (os.path.basename(args.qst), "download" if download else "online", binname, datname))
+    else:
+        binb = load_component(args.bin, args.binc)
+        datb = load_component(args.dat, args.datc)
 
     # the quest name, from the decompressed .bin header (QuestBinHeader.name at 0x14)
     bin_plain = prs_decompress(binb) if _is_compressed(binb, args.binc, True) else binb
