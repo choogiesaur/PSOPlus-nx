@@ -34,7 +34,10 @@ other:
                           plain placeholder banner and icon are generated (the game does not care)
   --banner IMAGE          a picture for the banner (scaled to 96x32, so 3:1 pictures fit best);
                           overrides --template's banner. Needs Pillow (pip install pillow)
-  --icon IMAGE            a picture for the icon (scaled to 32x32); overrides --template's icon
+  --icon IMAGE            a picture for the icon (scaled to 32x32); overrides --template's icon.
+                          Without either, a down-arrow icon is drawn
+  --language NAME         japanese, english (default), german, french or spanish: the quest header is
+                          set to this so the game lists it (it only lists quests in its own language)
 
 The on-card format and the ciphers are from zeroz41/pso-decomp; see the download-quest-format note.
 A quest is two card files: the even index holds the .bin (the script, with the quest header), the odd
@@ -52,6 +55,7 @@ BLOCK = 0x2000
 CARD_HEADER = 0x2048            # sizeof(CardSaveHeader)
 BANNER = 96 * 32 * 2           # RGB5A3 96x32
 ICON = 32 * 32 * 2             # RGB5A3 32x32
+LANGUAGES = {"japanese": 0, "english": 1, "german": 2, "french": 3, "spanish": 4}   # QuestBinHeader.language
 # The two character-file layouts in pso-decomp, by card file name: (file size, serial_number offset,
 # cipher_seed offset). PSO_CHARACTER (CharacterFile) is the one the game's load/save path uses
 # (pso_character_card_filename; decrypt_char_data / encrypt_save_data). PSO3_CHARACTER
@@ -487,15 +491,39 @@ def build_payload(inner, serial):
     return bytes(payload), size
 
 
+def encode_rgb5a3(pixel, w, h):
+    """encode pixel(x, y) -> (r, g, b, a) as GameCube RGB5A3 in the console's 4x4 tile order (what the
+    card manager and the game read). Opaque pixels use the 5:5:5 form (top bit set); translucent ones
+    the 3:4:4:4 form."""
+    out = bytearray()
+    for ty in range(0, h, 4):
+        for tx in range(0, w, 4):
+            for y in range(ty, ty + 4):
+                for x in range(tx, tx + 4):
+                    r, g, b, a = pixel(x, y)
+                    if a >= 0xE0:
+                        v = 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)
+                    else:
+                        v = (a >> 5) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)
+                    out += struct.pack(">H", v)
+    return bytes(out)
+
+
 def placeholder_banner_icon():
-    def grad(w, h):
-        px = bytearray()
-        for y in range(h):
-            for x in range(w):
-                v = 0x8000 | ((x * 31 // w) << 10) | ((y * 31 // h) << 5) | 0x0F
-                px += struct.pack(">H", v)
-        return bytes(px)
-    return grad(96, 32), grad(32, 32)
+    """drawn here, no game data: a blue gradient banner and a down-arrow ("download") icon"""
+    def banner(x, y):
+        return (0x10 + x, 0x30 + y * 2, 0x90 + y * 3, 0xFF)
+
+    def icon(x, y):
+        cx = x - 15.5
+        if not (2 <= x <= 29 and 2 <= y <= 29):
+            return (0, 0, 0, 0)                                  # transparent margin
+        shaft = abs(cx) <= 4 and 5 <= y <= 17
+        head = 15 <= y <= 26 and abs(cx) <= 26 - y - 0.5 + 1     # triangle pointing down
+        if shaft or head:
+            return (0xF0, 0xF8, 0xFF, 0xFF)
+        return (0x20, 0x50 + y * 3, 0xB0, 0xFF)
+    return encode_rgb5a3(banner, 96, 32), encode_rgb5a3(icon, 32, 32)
 
 
 def image_to_rgb5a3(path, w, h):
@@ -511,18 +539,7 @@ def image_to_rgb5a3(path, w, h):
         print("  note: %s is %dx%d, not %d:%d; it is stretched to fit" % (path, img.width, img.height, w, h))
     img = img.resize((w, h), Image.LANCZOS)
     pix = img.load()
-    out = bytearray()
-    for ty in range(0, h, 4):
-        for tx in range(0, w, 4):
-            for y in range(ty, ty + 4):
-                for x in range(tx, tx + 4):
-                    r, g, b, a = pix[x, y]
-                    if a >= 0xE0:
-                        v = 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)
-                    else:
-                        v = (a >> 5) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)
-                    out += struct.pack(">H", v)
-    return bytes(out)
+    return encode_rgb5a3(lambda x, y: pix[x, y], w, h)
 
 
 def build_card_file(payload, size, title, comment, banner, icon):
@@ -549,8 +566,9 @@ def build_gci(name, data, blocks, template):
     ent[0x28:0x2C] = struct.pack(">I", 0)        # modification time (seconds since 2000); 0 is fine
     ent[0x2C:0x30] = struct.pack(">I", 0x40)     # image (banner/icon) offset
     ent[0x30:0x32] = struct.pack(">H", 2)        # icon 0: RGB5A3
-    ent[0x32:0x34] = struct.pack(">H", 0)        # icon animation / speed
-    ent[0x34:0x36] = struct.pack(">H", 0)
+    ent[0x32:0x34] = struct.pack(">H", 3)        # icon 0 speed; 0 would mean "no icon frame"
+    ent[0x34] = 0x1C                             # permissions, as the game writes them
+    ent[0x35] = 0                                # copy counter
     ent[0x36:0x38] = struct.pack(">H", 0)        # first block (import_gci assigns the real one)
     ent[0x38:0x3A] = struct.pack(">H", blocks)
     ent[0x3A:0x3C] = struct.pack(">H", 0xFFFF)
@@ -651,6 +669,8 @@ def main():
     ap.add_argument("--index", type=int, help="even card-file index for the pair (.bin=N, .dat=N+1)")
     ap.add_argument("--title", help="name shown in the card manager (default: the quest's own name)")
     ap.add_argument("--template", help="copy the banner and icon from this .gci")
+    ap.add_argument("--language", choices=sorted(LANGUAGES, key=LANGUAGES.get), default="english",
+                    help="the game language the quest is listed under (default english, the USA game's)")
     ap.add_argument("--banner", help="a picture (PNG etc.) for the banner, scaled to 96x32 (3:1)")
     ap.add_argument("--icon", help="a picture for the icon, scaled to 32x32")
     ap.add_argument("--bin-compressed", dest="binc", action="store_const", const="compressed")
@@ -692,6 +712,21 @@ def main():
     if len(bin_plain) >= 0x34:
         quest_name = bytes(bin_plain[0x14:0x34]).split(b"\0")[0].decode("ascii", "replace")
     title = args.title or (quest_name if quest_name else "DOWNLOAD QUEST")
+
+    # The game lists a download quest only if the .bin header's language matches the game's own
+    # (TQuestListVM::is_downloadable_new_entry) and its download_type (0x11) is 0 or 2. A server sets
+    # both when it sends the quest (newserv create_download_quest_variant: language = the client's,
+    # download_type = 0); without this a quest made as Japanese (language 0) is silently skipped.
+    if len(bin_plain) < 0x14:
+        sys.exit("the .bin is too short to be a quest")
+    lang = LANGUAGES[args.language]
+    if bin_plain[0x10] != lang or bin_plain[0x11] != 0:
+        print("  .bin header: language %d -> %d (%s), download_type %d -> 0"
+              % (bin_plain[0x10], lang, args.language, bin_plain[0x11]))
+        patched = bytearray(bin_plain)
+        patched[0x10] = lang
+        patched[0x11] = 0
+        binb, args.binc = bytes(patched), "raw"        # recompressed by build_inner
 
     banner, icon = placeholder_banner_icon()
     template = open(args.template, "rb").read() if args.template else None
