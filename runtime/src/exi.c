@@ -42,11 +42,26 @@ static struct { uint32_t csr, mar, len, cr, data; Device* dev; } g_ch[3];
 static uint32_t rtc_now_for_card(void);
 typedef struct Ipl Ipl;
 
-#define CARD_MBITS 4                          /* 59 blocks */
-#define CARD_SIZE (CARD_MBITS * 0x20000u)     /* 512 KiB */
+#define CARD_DEFAULT_MBITS 4u                 /* a fresh card: 4 Mbit, 59 blocks */
+#define CARD_MAX_MBITS 64u                    /* largest we load: 64 Mbit, 1019 blocks */
+#define CARD_MB_BYTES(mb) ((uint32_t)(mb) * 0x20000u)
+
+/* A legal GameCube card is a power-of-two Mbit size; we load 4 to 64 Mbit (the CARD library was
+ * built when 64 Mbit was the largest consumer card, and the single-block BAT caps usable blocks at
+ * 4091 anyway). The card's real size is read from its file at init and kept per-card; every address
+ * below masks with (c->size - 1), which needs a power of two. */
+static int card_size_ok(uint32_t n) {
+    for (uint32_t mb = CARD_DEFAULT_MBITS; mb <= CARD_MAX_MBITS; mb <<= 1)
+        if (n == CARD_MB_BYTES(mb)) return 1;
+    return 0;
+}
+
 typedef struct {
     Device base;
     uint8_t* mem;
+    uint32_t size;             /* card size in bytes (from the file; a power of two) */
+    uint16_t mbits;            /* size in Mbit: the ID command's low byte and the header's 0x22 */
+    uint8_t* snap;             /* the writer thread's snapshot buffer, sized to the card */
     char path[260];
     uint8_t cmd, status, irq_enable;
     uint32_t pos, addr, rd;
@@ -67,15 +82,14 @@ unsigned exi_card_file_writes(void) { return atomic_load(&g_card_file_writes); }
 
 static void card_write_file(Card* c) {
     atomic_fetch_add(&g_card_file_writes, 1);
-    static uint8_t snap[CARD_SIZE];
     mtx_lock(&c->lock);
     atomic_store(&c->dirty, 0);
-    memcpy(snap, c->mem, CARD_SIZE);
+    memcpy(c->snap, c->mem, c->size);
     mtx_unlock(&c->lock);
     FILE* f = fopen(c->path, "wb");
     if (!f) { rt_log("[card] cannot write %s", c->path); return; }
-    size_t n = fwrite(snap, 1, CARD_SIZE, f);
-    if (fclose(f) || n != CARD_SIZE) rt_log("[card] write error on %s", c->path);
+    size_t n = fwrite(c->snap, 1, c->size, f);
+    if (fclose(f) || n != c->size) rt_log("[card] write error on %s", c->path);
     else rt_log("[card] saved the card file (%u sector erases, %u page writes since the last save)",
                 atomic_exchange(&g_card_erases, 0), atomic_exchange(&g_card_programs, 0));
 }
@@ -109,14 +123,16 @@ static void card_flush_at_exit(void) {
 int exi_card_backup(const char* path) {
     Card* c = &g_card_a;
     if (!c->mem || c->path[0] == '(') return 1;  /* "(a fresh card in memory)": card_init without a file */
-    static uint8_t snap[CARD_SIZE];
+    uint8_t* snap = malloc(c->size);
+    if (!snap) return -1;
     mtx_lock(&c->lock);
-    memcpy(snap, c->mem, CARD_SIZE);
+    memcpy(snap, c->mem, c->size);
     mtx_unlock(&c->lock);
     FILE* f = fopen(path, "wb");
-    if (!f) return -1;
-    size_t n = fwrite(snap, 1, CARD_SIZE, f);
-    if (fclose(f) || n != CARD_SIZE) return -1;
+    if (!f) { free(snap); return -1; }
+    size_t n = fwrite(snap, 1, c->size, f);
+    free(snap);
+    if (fclose(f) || n != c->size) return -1;
     return 0;
 }
 
@@ -138,9 +154,9 @@ static void card_select(Device* d) {
     /* the end of a page program happens when the CPU deselects: commit it */
     if (c->cmd == 0xF2 && c->pos > 5) {
         uint32_t n = c->pos - 5 > 128 ? 128 : c->pos - 5;
-        uint32_t page = c->addr & (CARD_SIZE - 1) & ~0x7Fu;
+        uint32_t page = c->addr & (c->size - 1) & ~0x7Fu;
         mtx_lock(&c->lock);
-        for (uint32_t i = 0; i < n; i++) c->mem[(page + ((c->addr + i) & 0x7F)) & (CARD_SIZE - 1)] = c->buf[i];
+        for (uint32_t i = 0; i < n; i++) c->mem[(page + ((c->addr + i) & 0x7F)) & (c->size - 1)] = c->buf[i];
         mtx_unlock(&c->lock);
         card_save(c);
         card_raise(c);
@@ -162,7 +178,7 @@ static void card_write(Device* d, uint8_t b) {
     case 0xF1:  /* sector erase: 2 address bytes */
         if (c->pos <= 2) a[c->pos - 1] = b;
         if (c->pos == 2) {
-            uint32_t sector = (((uint32_t)(a[0] & 0x7F) << 17) | ((uint32_t)a[1] << 9)) & (CARD_SIZE - 1) & ~0x1FFFu;
+            uint32_t sector = (((uint32_t)(a[0] & 0x7F) << 17) | ((uint32_t)a[1] << 9)) & (c->size - 1) & ~0x1FFFu;
             mtx_lock(&c->lock);
             memset(c->mem + sector, 0xFF, 0x2000);
             mtx_unlock(&c->lock);
@@ -186,13 +202,11 @@ static uint8_t card_read(Device* d) {
     Card* c = (Card*)d;
     uint8_t v = 0;
     switch (c->cmd) {
-    case 0x00: {  /* ID: 4 bytes, the size in Mbits */
-        static const uint8_t id[4] = {0, 0, 0, CARD_MBITS};
-        v = c->rd < 4 ? id[c->rd] : 0;
+    case 0x00:  /* ID: 4 bytes, the size in Mbit in the low byte */
+        v = c->rd == 3 ? (uint8_t)c->mbits : 0;
         break;
-    }
     case 0x83: v = c->status; break;                    /* status: ready + unlocked */
-    case 0x52: v = c->mem[(c->addr + c->rd) & (CARD_SIZE - 1)]; break;
+    case 0x52: v = c->mem[(c->addr + c->rd) & (c->size - 1)]; break;
     case 0x85: v = c->rd == 0 ? 0xC2 : 0x21; break;     /* flash ID (Macronix) */
     default: v = 0; break;
     }
@@ -220,8 +234,8 @@ static void put32be(uint8_t* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[
  * come formatted, and an unformatted (all 0xFF) card is reported as damaged, with no format offer.
  * The serial must match the console's SRAM flash ID (all zeros here) through the CARD LCG seeded
  * with the format time; VerifyID checks it. */
-static void card_format(uint8_t* m, const uint8_t* sram) {
-    memset(m, 0xFF, CARD_SIZE);
+static void card_format(uint8_t* m, const uint8_t* sram, uint32_t size) {
+    memset(m, 0xFF, size);
     uint8_t* id = m;
     uint64_t t = (uint64_t)rtc_now_for_card() * 40500000ull;  /* OSTime: timebase ticks since 2000 */
     uint64_t r = t;
@@ -236,7 +250,7 @@ static void card_format(uint8_t* m, const uint8_t* sram) {
     put32be(id + 0x18, sram[0x12]);                             /* SRAM language */
     put32be(id + 0x1C, 0);                                      /* VI DTV status */
     put16be(id + 0x20, 0);                                      /* device id */
-    put16be(id + 0x22, CARD_MBITS);
+    put16be(id + 0x22, (uint16_t)(size / 0x20000u));
     put16be(id + 0x24, 0);                                      /* encoding: ANSI */
     card_checksum(id, 0x1FC, id + 0x1FC);
     for (int k = 0; k < 2; k++) {                               /* directories */
@@ -248,7 +262,7 @@ static void card_format(uint8_t* m, const uint8_t* sram) {
         uint8_t* b = m + (3 + k) * 0x2000;
         memset(b, 0, 0x2000);
         put16be(b + 4, (uint16_t)k);
-        put16be(b + 6, (uint16_t)(CARD_SIZE / 0x2000 - 5));    /* free blocks */
+        put16be(b + 6, (uint16_t)(size / 0x2000 - 5));         /* free blocks */
         put16be(b + 8, 4);                                      /* last allocated */
         card_checksum(b + 4, 0x1FFC, b);
     }
@@ -260,24 +274,42 @@ static void card_init(Card* c, int chan, const char* path, const uint8_t* sram) 
     c->base.read = card_read;
     c->base.chan = chan;
     c->status = 0x41;  /* ready | unlocked: the SDK skips the unlock sequence */
-    c->mem = malloc(CARD_SIZE);
     mtx_init(&c->lock, mtx_plain);
+
+    /* The card's size comes from its file: a supported power-of-two size is loaded as it is, and
+     * anything else (a missing, empty or foreign file) starts a fresh default card. */
+    uint32_t size = CARD_MB_BYTES(CARD_DEFAULT_MBITS);
+    FILE* f = path ? fopen(path, "rb") : NULL;
+    long len = 0;
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 0 && card_size_ok((uint32_t)len)) size = (uint32_t)len;
+        else if (len > 0) rt_log("[card] slot A: %s is %ld bytes, not a supported card size; a fresh card is used", path, len);
+    }
+    c->size = size;
+    c->mbits = (uint16_t)(size / 0x20000u);
+    c->mem = malloc(size);
+    c->snap = malloc(size);
+
+    int loaded = f && (uint32_t)len == size && fread(c->mem, 1, size, f) == size;
+    if (f) fclose(f);
+
     if (!path) {  /* a fresh card in memory (online play, perf test): no file is read or written */
         snprintf(c->path, sizeof c->path, "(a fresh card in memory)");
-        card_format(c->mem, sram);
-        rt_log("[card] slot A: a fresh formatted card in memory (59 blocks); no card file is used");
+        card_format(c->mem, sram, size);
+        rt_log("[card] slot A: a fresh formatted card in memory (%u blocks); no card file is used", size / 0x2000u - 5);
         return;
     }
     snprintf(c->path, sizeof c->path, "%s", path);
-    FILE* f = fopen(path, "rb");
-    if (f && fread(c->mem, 1, CARD_SIZE, f) == CARD_SIZE) {
-        rt_log("[card] slot A: %s", path);
+    if (loaded) {
+        rt_log("[card] slot A: %s (%u blocks)", path, size / 0x2000u - 5);
     } else {
-        card_format(c->mem, sram);
+        card_format(c->mem, sram, size);
         card_write_file(c);
-        rt_log("[card] slot A: new formatted card %s (59 blocks)", path);
+        rt_log("[card] slot A: new formatted card %s (%u blocks)", path, size / 0x2000u - 5);
     }
-    if (f) fclose(f);
     rt_atexit(card_flush_at_exit);
     rt_thread_start(card_writer, c);
 }
