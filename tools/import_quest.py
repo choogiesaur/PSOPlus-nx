@@ -14,7 +14,7 @@ SERIAL (the quest is encrypted with the player's serial, so each card only loads
   --offline               serial 0, for a character with no online serial set
   --serial-from FILE      read it from a file, either:
                             a card image (.raw) - the system and character files are found within;
-                            a character save (PSO3_CHARACTER .gci) - also give the system seed with
+                            a character save (PSO_CHARACTER .gci) - also give the system seed with
                               --system SYSTEM.gci (or --serial-seed HEX).
                           The serial lives in the character save (the system file only holds the
                           seed that decrypts it), so a system .gci on its own is not enough.  The
@@ -49,9 +49,14 @@ BLOCK = 0x2000
 CARD_HEADER = 0x2048            # sizeof(CardSaveHeader)
 BANNER = 96 * 32 * 2           # RGB5A3 96x32
 ICON = 32 * 32 * 2             # RGB5A3 32x32
-CHAR_FILE = 0x194B0            # sizeof(Pso3CharacterFile)
-CHAR_SERIAL_OFF = 0x193E0      # Pso3CharacterFile.tail.serial_number
-CHAR_CIPHER_SEED_OFF = 0x194AC
+# The two character-file layouts in pso-decomp, by card file name: (file size, serial_number offset,
+# cipher_seed offset). PSO_CHARACTER (CharacterFile) is the one the game's load/save path uses
+# (pso_character_card_filename; decrypt_char_data / encrypt_save_data). PSO3_CHARACTER
+# (Pso3CharacterFile; decrypt_character_save) is the other. Both use the same three-layer cipher.
+CHAR_LAYOUTS = {
+    b"PSO_CHARACTER": (0x1156C, 0x1152C, 0x11568),
+    b"PSO3_CHARACTER": (0x194B0, 0x193E0, 0x194AC),
+}
 QUEST_FIRST_INDEX = 4
 QUEST_INDEX_LIMIT = 95
 M = 0xFFFFFFFF
@@ -291,11 +296,14 @@ def _is_compressed(data, force, is_bin):
 
 
 # ---------------------------------------------------------------- serial resolution
-def extract_serial_from_character(char_payload, serial_seed):
-    """decrypt a Pso3CharacterFile (decrypt_character_save) and read tail.serial_number.
-    returns (serial_access, serial_string) or raises if the file's CRC does not match."""
+def extract_serial_from_character(char_payload, serial_seed, name=b"PSO_CHARACTER"):
+    """decrypt a character file of the layout for card file `name` (unshuffle, apply_rng_cipher with the
+    system seed, then xor_buffer with the file's own cipher_seed) and read its serial_number.
+    returns (serial_access, serial_string), or exits if the file's CRC does not match."""
+    CHAR_FILE, CHAR_SERIAL_OFF, CHAR_CIPHER_SEED_OFF = CHAR_LAYOUTS[name]
     if len(char_payload) < CHAR_FILE:
-        sys.exit("the character save is %d bytes, shorter than one Pso3CharacterFile (0x194B0)" % len(char_payload))
+        sys.exit("the %s save is %d bytes, shorter than its layout (0x%X)"
+                 % (name.decode(), len(char_payload), CHAR_FILE))
     data = char_payload[:CHAR_FILE]
     data = shuffle(data, serial_seed, inverse=True)
     data = apply_rng_cipher(data, serial_seed)
@@ -389,27 +397,29 @@ def gather_serial_sources(paths, seed):
     """from any mix of card .raw images, system .gci and character .gci, collect the system serial
     seed and the (encrypted) character payload. The authoritative download serial lives in the
     character save; the system file only holds the seed that decrypts it."""
-    char_payload = None
+    char_payload, char_name = None, None
     for path in paths:
         blob = open(path, "rb").read()
         if blob[0:4] == b"GPOE":                       # a .gci save
             name, payload = gci_name_and_payload(blob)
             if name == b"PSO_SYSTEM":
                 seed = system_serial_seed(payload) if seed is None else seed
-            elif name == b"PSO3_CHARACTER":
-                char_payload = payload
+            elif name in CHAR_LAYOUTS:
+                char_payload, char_name = payload, name
             else:
-                sys.exit("%s is a %s save; give a system (PSO_SYSTEM) or character (PSO3_CHARACTER) .gci, "
+                sys.exit("%s is a %s save; give a system (PSO_SYSTEM) or character (PSO_CHARACTER) .gci, "
                          "or a card .raw" % (path, name.decode("ascii", "replace")))
         elif len(blob) >= 5 * BLOCK and len(blob) % BLOCK == 0:   # a memory card image
             files = dict(walk_card_files(blob))
             if seed is None and b"PSO_SYSTEM" in files:
                 seed = system_serial_seed(files[b"PSO_SYSTEM"][CARD_HEADER:])
-            if b"PSO3_CHARACTER" in files:
-                char_payload = files[b"PSO3_CHARACTER"][CARD_HEADER:]
+            for cname in CHAR_LAYOUTS:             # PSO_CHARACTER first: the game's own file
+                if cname in files:
+                    char_payload, char_name = files[cname][CARD_HEADER:], cname
+                    break
         else:
             sys.exit("%s is neither a .gci save nor a memory card image" % path)
-    return seed, char_payload
+    return seed, char_payload, char_name
 
 
 def resolve_serial(args):
@@ -426,14 +436,14 @@ def resolve_serial(args):
     paths = [p for p in (args.serial_from, args.system) if p]
     if not paths and args.serial_seed is None:
         sys.exit("give a serial: --serial NUMBER, --offline, or --serial-from a card .raw / system / character .gci")
-    seed, char_payload = gather_serial_sources(paths, args.serial_seed)
+    seed, char_payload, char_name = gather_serial_sources(paths, args.serial_seed)
 
     if char_payload is not None:
         if seed is None:
             sys.exit("a character save needs the system seed: also pass the card .raw or the system .gci "
                      "(--system), or --serial-seed HEX")
-        value, text = extract_serial_from_character(char_payload, seed)
-        print("  serial read from the character save")
+        value, text = extract_serial_from_character(char_payload, seed, char_name)
+        print("  serial read from the character save (%s)" % char_name.decode())
         if (seed & M) != value:
             print("  (the system seed is %u / 0x%08x; the character's own serial is used)" % (seed & M, seed & M))
         return value, text
