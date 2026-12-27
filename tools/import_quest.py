@@ -32,6 +32,9 @@ other:
   --title TEXT            the name shown in the GameCube card manager; default: the quest's own name
   --template REF.gci      copy the banner and icon pictures from an existing quest .gci; without it a
                           plain placeholder banner and icon are generated (the game does not care)
+  --banner IMAGE          a picture for the banner (scaled to 96x32, so 3:1 pictures fit best);
+                          overrides --template's banner. Needs Pillow (pip install pillow)
+  --icon IMAGE            a picture for the icon (scaled to 32x32); overrides --template's icon
 
 The on-card format and the ciphers are from zeroz41/pso-decomp; see the download-quest-format note.
 A quest is two card files: the even index holds the .bin (the script, with the quest header), the odd
@@ -495,6 +498,33 @@ def placeholder_banner_icon():
     return grad(96, 32), grad(32, 32)
 
 
+def image_to_rgb5a3(path, w, h):
+    """load a picture (PNG, JPEG, ...), scale it to w x h and encode it as GameCube RGB5A3 in the
+    console's 4x4 tile order (what the card manager and the game read). Opaque pixels use the 5:5:5
+    form (top bit set); translucent ones the 3:4:4:4 form. Needs Pillow (pip install pillow)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        sys.exit("--banner/--icon need Pillow: pip install pillow")
+    img = Image.open(path).convert("RGBA")
+    if abs(img.width / img.height - w / h) > 0.02:
+        print("  note: %s is %dx%d, not %d:%d; it is stretched to fit" % (path, img.width, img.height, w, h))
+    img = img.resize((w, h), Image.LANCZOS)
+    pix = img.load()
+    out = bytearray()
+    for ty in range(0, h, 4):
+        for tx in range(0, w, 4):
+            for y in range(ty, ty + 4):
+                for x in range(tx, tx + 4):
+                    r, g, b, a = pix[x, y]
+                    if a >= 0xE0:
+                        v = 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3)
+                    else:
+                        v = (a >> 5) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)
+                    out += struct.pack(">H", v)
+    return bytes(out)
+
+
 def build_card_file(payload, size, title, comment, banner, icon):
     h = bytearray(CARD_HEADER)
     h[0:32] = title.encode("ascii", "replace")[:32].ljust(32, b"\0")
@@ -621,6 +651,8 @@ def main():
     ap.add_argument("--index", type=int, help="even card-file index for the pair (.bin=N, .dat=N+1)")
     ap.add_argument("--title", help="name shown in the card manager (default: the quest's own name)")
     ap.add_argument("--template", help="copy the banner and icon from this .gci")
+    ap.add_argument("--banner", help="a picture (PNG etc.) for the banner, scaled to 96x32 (3:1)")
+    ap.add_argument("--icon", help="a picture for the icon, scaled to 32x32")
     ap.add_argument("--bin-compressed", dest="binc", action="store_const", const="compressed")
     ap.add_argument("--bin-raw", dest="binc", action="store_const", const="raw")
     ap.add_argument("--dat-compressed", dest="datc", action="store_const", const="compressed")
@@ -666,6 +698,10 @@ def main():
     if template is not None:
         banner = template[0x40 + 0x40:0x40 + 0x40 + BANNER]
         icon = template[0x40 + 0x40 + BANNER:0x40 + 0x40 + BANNER + ICON]
+    if args.banner:
+        banner = image_to_rgb5a3(args.banner, 96, 32)
+    if args.icon:
+        icon = image_to_rgb5a3(args.icon, 32, 32)
 
     components = [("bin", binb, args.binc, True), ("dat", datb, args.datc, False)]
     built = []
