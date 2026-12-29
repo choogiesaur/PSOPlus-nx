@@ -45,6 +45,8 @@ typedef struct Ipl Ipl;
 #define CARD_DEFAULT_MBITS 4u                 /* a fresh card: 4 Mbit, 59 blocks */
 #define CARD_MAX_MBITS 64u                    /* largest we load: 64 Mbit, 1019 blocks */
 #define CARD_MB_BYTES(mb) ((uint32_t)(mb) * 0x20000u)
+#define CARD_SECTOR 0x2000u                   /* flash sector / erase unit: 8 KiB */
+#define CARD_MAX_SECTORS (CARD_MB_BYTES(CARD_MAX_MBITS) / CARD_SECTOR)  /* 1024 at 64 Mbit */
 
 /* A legal GameCube card is a power-of-two Mbit size; we load 4 to 64 Mbit (the CARD library was
  * built when 64 Mbit was the largest consumer card, and the single-block BAT caps usable blocks at
@@ -62,6 +64,8 @@ typedef struct {
     uint32_t size;             /* card size in bytes (from the file; a power of two) */
     uint16_t mbits;            /* size in Mbit: the ID command's low byte and the header's 0x22 */
     uint8_t* snap;             /* the writer thread's snapshot buffer, sized to the card */
+    uint8_t* dsect;            /* one byte per CARD_SECTOR: 1 = changed since the last file write */
+    uint32_t nsect;            /* number of sectors (size / CARD_SECTOR) */
     char path[260];
     uint8_t cmd, status, irq_enable;
     uint32_t pos, addr, rd;
@@ -74,24 +78,64 @@ static struct Ipl g_ipl;
 
 /* The card file is written in the background, once the game has not changed the card for 0.5 s
  * (and at exit): a save is ~1250 erase/program commands, and rewriting the whole image after each
- * one took long enough on the Switch's SD card for the CARD library's timeout alarms to fire. */
+ * one took long enough on the Switch's SD card for the CARD library's timeout alarms to fire.
+ * Only the sectors the game changed (c->dsect) are written back, so the cost tracks the size of the
+ * save, not the size of the card: an 8 MiB (1019-block) card costs the same per save as a 512 KiB
+ * one, where a full rewrite would have cost 16x and stuttered. The whole image is written only to
+ * create or reformat the file (card_write_full). */
 static _Atomic unsigned g_card_file_writes;
 static _Atomic unsigned g_card_erases, g_card_programs;
 unsigned exi_card_file_writes(void) { return atomic_load(&g_card_file_writes); }
 
+static void card_log_saved(Card* c, int err) {
+    if (err) rt_log("[card] write error on %s", c->path);
+    else rt_log("[card] saved the card file (%u sector erases, %u page writes since the last save)",
+                atomic_exchange(&g_card_erases, 0), atomic_exchange(&g_card_programs, 0));
+}
 
-static void card_write_file(Card* c) {
+/* Write the whole image: used to create the file or when it is missing (then every sector is clean
+ * again). */
+static void card_write_full(Card* c) {
     atomic_fetch_add(&g_card_file_writes, 1);
     mtx_lock(&c->lock);
     atomic_store(&c->dirty, 0);
     memcpy(c->snap, c->mem, c->size);
+    memset(c->dsect, 0, c->nsect);
     mtx_unlock(&c->lock);
     FILE* f = fopen(c->path, "wb");
     if (!f) { rt_log("[card] cannot write %s", c->path); return; }
     size_t n = fwrite(c->snap, 1, c->size, f);
-    if (fclose(f) || n != c->size) rt_log("[card] write error on %s", c->path);
-    else rt_log("[card] saved the card file (%u sector erases, %u page writes since the last save)",
-                atomic_exchange(&g_card_erases, 0), atomic_exchange(&g_card_programs, 0));
+    card_log_saved(c, fclose(f) || n != c->size);
+}
+
+static void card_write_file(Card* c) {
+    FILE* f = fopen(c->path, "r+b");          /* in place: seek to each changed sector */
+    if (!f) { card_write_full(c); return; }   /* no file yet (or it went away): write it whole */
+    atomic_fetch_add(&g_card_file_writes, 1);
+
+    uint8_t pending[CARD_MAX_SECTORS];
+    mtx_lock(&c->lock);
+    atomic_store(&c->dirty, 0);
+    for (uint32_t s = 0; s < c->nsect; s++) {
+        pending[s] = c->dsect[s];
+        if (pending[s]) {
+            memcpy(c->snap + s * CARD_SECTOR, c->mem + s * CARD_SECTOR, CARD_SECTOR);
+            c->dsect[s] = 0;
+        }
+    }
+    mtx_unlock(&c->lock);
+
+    int err = 0;
+    for (uint32_t s = 0; s < c->nsect && !err; s++) {
+        if (!pending[s]) continue;
+        if (fseek(f, (long)(s * CARD_SECTOR), SEEK_SET) != 0 ||
+            fwrite(c->snap + s * CARD_SECTOR, 1, CARD_SECTOR, f) != CARD_SECTOR) err = 1;
+    }
+    card_log_saved(c, fclose(f) || err);
+}
+
+static void card_mark(Card* c, uint32_t off) {  /* mark the sector at off dirty; call under c->lock */
+    c->dsect[(off & (c->size - 1)) >> 13] = 1;   /* CARD_SECTOR == 1 << 13 */
 }
 
 static void card_save(Card* c) {  /* called with mem changed */
@@ -157,6 +201,7 @@ static void card_select(Device* d) {
         uint32_t page = c->addr & (c->size - 1) & ~0x7Fu;
         mtx_lock(&c->lock);
         for (uint32_t i = 0; i < n; i++) c->mem[(page + ((c->addr + i) & 0x7F)) & (c->size - 1)] = c->buf[i];
+        card_mark(c, page);   /* a 128-byte page never straddles an 8 KiB sector */
         mtx_unlock(&c->lock);
         card_save(c);
         card_raise(c);
@@ -181,6 +226,7 @@ static void card_write(Device* d, uint8_t b) {
             uint32_t sector = (((uint32_t)(a[0] & 0x7F) << 17) | ((uint32_t)a[1] << 9)) & (c->size - 1) & ~0x1FFFu;
             mtx_lock(&c->lock);
             memset(c->mem + sector, 0xFF, 0x2000);
+            card_mark(c, sector);
             mtx_unlock(&c->lock);
             card_save(c);
             card_raise(c);
@@ -290,8 +336,10 @@ static void card_init(Card* c, int chan, const char* path, const uint8_t* sram) 
     }
     c->size = size;
     c->mbits = (uint16_t)(size / 0x20000u);
+    c->nsect = size / CARD_SECTOR;
     c->mem = malloc(size);
     c->snap = malloc(size);
+    c->dsect = calloc(c->nsect, 1);
 
     int loaded = f && (uint32_t)len == size && fread(c->mem, 1, size, f) == size;
     if (f) fclose(f);
@@ -307,7 +355,7 @@ static void card_init(Card* c, int chan, const char* path, const uint8_t* sram) 
         rt_log("[card] slot A: %s (%u blocks)", path, size / 0x2000u - 5);
     } else {
         card_format(c->mem, sram, size);
-        card_write_file(c);
+        card_write_full(c);   /* create the file whole; later saves write only changed sectors */
         rt_log("[card] slot A: new formatted card %s (%u blocks)", path, size / 0x2000u - 5);
     }
     rt_atexit(card_flush_at_exit);
