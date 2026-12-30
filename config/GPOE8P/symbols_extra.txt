@@ -1,0 +1,14 @@
+// Symbols the runtime pins to (config/GPOE8P/runtime_addrs.txt) that
+// decomp-toolkit's signature database does NOT name in config/GPOE8P/symbols.txt,
+// so the generator cannot find them in the regenerated map. Names and addresses
+// verified against the matching decompilation (zeroz41/pso-decomp,
+// config/GPOE8P/psov3/symbols.txt).
+//
+// This is the ONE spot that does not self-heal on a DOL change. To heal it:
+//   - refresh these lines from the decomp's symbols.txt (names unchanged), OR
+//   - point the generator at the decomp build's psov3.elf (or its symbols.txt),
+//     which supersedes this file entirely.
+// See docs/self-healing-addresses.md. Same format as symbols.txt.
+memmove = .text:0x8039A568; // type:function size:0xCC scope:global
+current_floor_index = .sbss:0x805D5FC0; // type:object size:0x4 data:4byte
+current_floor_area_type = .sbss:0x805D5FC4; // type:object size:0x4 data:4byte

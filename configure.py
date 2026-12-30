@@ -405,7 +405,27 @@ with open(os.path.join(ROOT, "build.ninja"), "w") as f:
     n.rule("embedtext", "%s tools/embed_text.py $out $sym $in" % py, description="TEXT $out", restat=True)
     n.build(anchor_h, "embedtext", "config/GPOE8P/hud_anchor.txt", implicit=["tools/embed_text.py"],
             variables={"sym": "k_hud_anchor_txt"})
-    shader_h = shader_h + [anchor_h]
+
+    # Guest addresses the runtime pins to, resolved by name from the DOL's symbol map so a rebuilt
+    # (modded) DOL heals itself (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h, included by
+    # runtime/src/game_addrs.h). Set PSO_DECOMP_ELF or PSO_DECOMP_SYMBOLS to the decomp build's own
+    # symbol map when recompiling a modded DOL, for the fullest healing. See docs/self-healing-addresses.md.
+    addrs_h = OUT + "/gen/game_addrs_generated.h"
+    addr_impl = ["config/GPOE8P/symbols.txt", "config/GPOE8P/symbols_extra.txt", "tools/gen_game_addrs.py"]
+    decomp_opt = ""
+    _delf, _dsym = os.environ.get("PSO_DECOMP_ELF"), os.environ.get("PSO_DECOMP_SYMBOLS")
+    if _delf and os.path.exists(_delf):
+        decomp_opt = " --elf %s" % cmd_path(_delf)
+        addr_impl.append(_delf.replace("\\", "/"))
+    elif _dsym and os.path.exists(_dsym):
+        decomp_opt = " --symbols %s" % cmd_path(_dsym)
+        addr_impl.append(_dsym.replace("\\", "/"))
+    n.rule("genaddrs", "%s tools/gen_game_addrs.py $in -o $out --symbols config/GPOE8P/symbols.txt "
+                       "--fallback config/GPOE8P/symbols_extra.txt%s" % (py, decomp_opt),
+           description="GENADDRS $out")
+    n.build(addrs_h, "genaddrs", "config/GPOE8P/runtime_addrs.txt", implicit=addr_impl)
+
+    shader_h = shader_h + [anchor_h, addrs_h]
 
     objs = []
     for src in gen_c:

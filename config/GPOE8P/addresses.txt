@@ -1,4 +1,7 @@
 # Every hard-coded PsoV3.dol address in runtime/ (tools/preflight.py "addresses"), with its evidence.
+# NOTE: the game_addrs.h addresses are no longer hard-coded in runtime/ -- they are resolved by name
+# from the DOL's symbol map (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h); see
+# docs/self-healing-addresses.md. Their entries are kept below as provenance for the names used there.
 # ADDRESS # where it is used: how it was found
 803707CC # game_addrs.h FN_DecrementerExceptionCallback: decomp-toolkit name and Dolphin signature (analysis/sig.txt)
 80371844 # game_addrs.h FN_OSSaveContext: Dolphin signature; hle.txt

@@ -1,0 +1,50 @@
+# Guest addresses in PsoV3.dol that the native runtime pins to, resolved BY NAME
+# at build time against the DOL's symbol map (config/GPOE8P/symbols.txt, which
+# decomp-toolkit regenerates from baserom/PsoV3.dol on every build).
+# tools/gen_game_addrs.py turns each line into a #define in
+# build/<target>/gen/game_addrs_generated.h, which runtime/src/game_addrs.h includes.
+#
+# Because the values come from names, a rebuilt DOL (e.g. a decomp mod) that moves
+# code heals itself: the names are unchanged, so the generator picks up the new
+# addresses. For the fullest healing, pass the decomp build's own symbol map
+# (symbols.txt or psov3.elf) to the generator -- see docs/self-healing-addresses.md.
+# Names decomp-toolkit's signature DB does not assign fall back to
+# config/GPOE8P/symbols_extra.txt (the one non-self-healing spot).
+#
+# Syntax, one entry per line ('#' starts a comment):
+#   NAME = symbol              NAME = address of symbol
+#   NAME = symbol + 0xNN       ... plus a byte offset (an interior point / return address)
+#   NAME = symbol - 0xNN       ... minus a byte offset
+#   NAME = orig symbol         NAME = f_<address>_orig, the recompiler's kept copy of an
+#                              hle.txt-replaced function (hle_misc.c's fallback body)
+#
+# Fixed low-memory OS-ABI globals (0x800000xx, PSO_BOOT_BLOCK) are NOT listed here:
+# they never move with the DOL, so game_addrs.h keeps them as plain literals.
+
+# --- OS thread scheduler statics (OSThread.c; runtime/src/sched.c) ---
+OS_RUNQUEUE             = RunQueue
+OS_RUNQUEUE_BITS        = RunQueueBits
+OS_RUNQUEUE_HINT        = RunQueueHint
+OS_RESCHEDULE           = Reschedule
+
+# --- OS context switch / scheduler code (runtime/src/sched.c) ---
+# The SDK lays OSSaveContext (0x80 bytes) immediately before OSLoadContext, and
+# decomp-toolkit names only the latter, so derive Save from Load.
+FN_OSSaveContext                = OSLoadContext - 0x80
+FN_OSLoadContext                = OSLoadContext
+FN_OSReschedule                 = __OSReschedule
+FN_DecrementerExceptionCallback = DecrementerExceptionCallback
+
+# OSThread.c code span the scheduler profiler charges time against
+# (__OSThreadInit .. OSGetTime, the first function after it).
+OS_THREAD_CODE_LO      = __OSThreadInit
+OS_THREAD_CODE_HI      = OSGetTime
+
+# --- PSO globals (pso-decomp names; in symbols_extra.txt until the live map names them) ---
+PSO_CURRENT_FLOOR_INDEX = current_floor_index
+PSO_CURRENT_FLOOR_AREA  = current_floor_area_type
+
+# --- C library originals the recompiler keeps for the hle.txt replacements ---
+ORIG_memcpy  = orig memcpy
+ORIG_memset  = orig memset
+ORIG_memmove = orig memmove
