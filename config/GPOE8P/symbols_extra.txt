@@ -12,3 +12,12 @@
 memmove = .text:0x8039A568; // type:function size:0xCC scope:global
 current_floor_index = .sbss:0x805D5FC0; // type:object size:0x4 data:4byte
 current_floor_area_type = .sbss:0x805D5FC4; // type:object size:0x4 data:4byte
+
+// 16:9 widescreen anchors (runtime/src/pso_wide.c, pso_wide.h).
+setup_overhead_projection__13TRaderMapCoreFP17RadarMapViewState = .text:0x801F9314; // type:function size:0x104
+render_nodes__7TObjectFv = .text:0x8022A87C; // type:function size:0x60
+scene_projection_state = .bss:0x8058CA60; // type:object size:0x58
+active_gx_render_mode = .sbss:0x805D7734; // type:object size:0x4 data:4byte
+tl_su = .sbss:0x805D6340; // type:object size:0x4 data:4byte
+split_screen_view_count = .sdata:0x805D34B8; // type:object size:0x4 data:4byte
+fov_angle_scale = .sdata2:0x805E0E18; // type:object size:0x4 data:float

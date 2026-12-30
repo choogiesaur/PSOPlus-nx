@@ -8,6 +8,7 @@
 #pragma once
 #include <math.h>
 #include <stdint.h>
+#include "game_addrs_generated.h"  /* WIDE_LAYER_BASE and the other by-name guest addresses */
 
 #define GX_HOST_MARK 0xC2  /* not a GX opcode: the runtime's own (like GX_HOST_PICTURE 0xC1) */
 
@@ -40,7 +41,7 @@ static inline uint8_t wide_place_byte(int place, int force, int split) {
 /* The game's task layers, in address order from tl_su (0x805D6340) to tl_fadeafter (0x805D638C):
  * names from the decomp's symbol map (zeroz41/pso-decomp, MIT). */
 #define WIDE_LAYERS 20
-#define WIDE_LAYER_BASE 0x805D6340u
+/* WIDE_LAYER_BASE (tl_su) is resolved by name in game_addrs_generated.h. */
 static const char* const k_wide_layer_names[WIDE_LAYERS] = {
     "tl_su", "tl_00", "tl_camera", "tl_01", "tl_02", "tl_03", "tl_item_equip", "tl_loc_start", "tl_04", "tl_05",
     "tl_06", "tl_07", "tl_loc_end", "tl_window", "tl_particle", "tl_particlemodel", "tl_radermap", "tl_clipout",

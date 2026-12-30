@@ -48,3 +48,16 @@ PSO_CURRENT_FLOOR_AREA  = current_floor_area_type
 ORIG_memcpy  = orig memcpy
 ORIG_memset  = orig memset
 ORIG_memmove = orig memmove
+
+# --- 16:9 widescreen hooks (runtime/src/pso_wide.c, pso_wide.h) ---
+# PSO-specific anchors: decomp-toolkit's signatures do not name these, so they live in
+# symbols_extra.txt for the committed build and heal fully only with the decomp map
+# (PSO_DECOMP_ELF). Return addresses are expressed as the containing function + offset.
+RADAR_PROJ_RETURN  = setup_overhead_projection__13TRaderMapCoreFP17RadarMapViewState + 0xE0
+FOV_ANGLE_SCALE    = fov_angle_scale
+VIEW_COUNT         = split_screen_view_count
+WIDE_LAYER_BASE    = tl_su
+WIDE_SCENE_PROJ    = scene_projection_state
+WIDE_GX_RENDER_MODE = active_gx_render_mode
+WIDE_RENDER_RET    = render_nodes__7TObjectFv + 0x38   # render_nodes' render bctrl (0x8022A8B0) + 4
+WIDE_RECURSE_RET   = render_nodes__7TObjectFv + 0x40   # render_nodes' recursive bl (0x8022A8B8) + 4

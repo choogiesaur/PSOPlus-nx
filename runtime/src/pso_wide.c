@@ -51,9 +51,9 @@ void f_803D676C_orig(Cpu* c);
 void f_803E20B0_orig(Cpu* c);
 void gx_host_mark(const uint8_t* b, int n);  /* gx_fifo.c */
 
-#define RADAR_PROJ_RETURN 0x801F93F4u  /* TRaderMapCore::setup_overhead_projection's call 0x801F93F0 + 4 */
-#define FOV_ANGLE_SCALE   0x805E0E18u  /* 0.85f, read by 0x803D67C4 */
-#define VIEW_COUNT        0x805D34B8u  /* camera_split_screen_selector: 1, or 2 to 4 in split screen */
+/* RADAR_PROJ_RETURN, FOV_ANGLE_SCALE, VIEW_COUNT, WIDE_SCENE_PROJ, WIDE_GX_RENDER_MODE,
+ * WIDE_RENDER_RET and WIDE_RECURSE_RET are resolved by name in game_addrs_generated.h
+ * (via pso_wide.h), so a rebuilt DOL heals them. See docs/self-healing-addresses.md. */
 #define VIEWPORT_STATES   0x80518730u  /* TWindowCtrlMain::viewport_states[6], 0x1C each (read by update_fade_alphas
                                         * 0x8024CCDC): +0x0C left, +0x18 bottom of the 3D view's box */
 
@@ -144,8 +144,8 @@ void hle_screen_space_matrix(Cpu* c) {
      * size (0x803E20CC-0x803E2104): tell the GP thread when those change; between changes it recognises the
      * same matrix in position matrix 0 by its values */
     static uint32_t last[4];
-    uint32_t key[4] = {ld32r(0x8058CA60u + 0x54u), ld32r(0x8058CA60u + 0x4Cu), 0, 0};
-    uint32_t fb = ld32r(0x805D7734u);
+    uint32_t key[4] = {ld32r(WIDE_SCENE_PROJ + 0x54u), ld32r(WIDE_SCENE_PROJ + 0x4Cu), 0, 0};
+    uint32_t fb = ld32r(WIDE_GX_RENDER_MODE);
     if (fb) { key[2] = ld32r(fb + 4u); key[3] = 1; }
     static unsigned since;
     if (memcmp(key, last, sizeof key) || ++since >= 256) {  /* and now and then anyway (a mark is dropped
@@ -317,11 +317,11 @@ static void walk(Cpu* c, uint32_t parent, const WideCtx* base, int wide) {
         c->r[3] = o;
         c->r[12] = fn;
         c->ctr = fn;
-        c->lr = 0x8022A8B4u;
+        c->lr = WIDE_RENDER_RET;
         c->pc = fn;
         ppc_dispatch(c);
         c->r[3] = o;
-        c->lr = 0x8022A8BCu;
+        c->lr = WIDE_RECURSE_RET;
         walk(c, o, wide ? &me : NULL, wide);
     }
     c->r[0] = lr;
