@@ -1,125 +1,130 @@
-# Native replacements: ADDRESS NAME  ->  f_ADDRESS calls the runtime's hle_NAME(c).
-# The game's own code stays available as f_ADDRESS_orig. Addresses: PsoV3.dol (GPOE8P rev 2).
+# Native replacements: ADDRESS NAME SYMBOL  ->  f_ADDRESS calls the runtime's hle_NAME(c).
+# The game's own code stays available as f_ADDRESS_orig. ADDRESS: vanilla PsoV3.dol (GPOE8P rev 2).
 # Names from decomp-toolkit's SDK detection and Dolphin's totaldb.dsy signatures (analysis/sig.txt).
+#
+# The 3rd column, SYMBOL, is the decomp name of the function ADDRESS names in the vanilla DOL. The
+# recompiler reads only the first two tokens (ADDRESS NAME); tools/gen_hle.py re-resolves ADDRESS
+# from SYMBOL against a rebuilt DOL's symbol map so the HLE map self-heals (docs/self-healing-addresses.md).
+# SYMBOL "-" keeps ADDRESS literal (movie.rel lives in its own module, unaffected by a DOL rebuild).
 
 # --- OS: context switch (runtime/src/sched.c) ---
-80371844 OSSaveContext
-803718C4 OSLoadContext
+80371844 OSSaveContext        OSSaveContext
+803718C4 OSLoadContext        OSLoadContext
 
 # --- OS: module linking (runtime/src/rel.c): movie.rel runs from its fixed recompiled image ---
-80372D00 OSLink     # called once, from the game's module loader 0x803203EC (0x80320478)
-8037315C OSUnlink   # called once, from 0x80320398
+80372D00 OSLink               OSLink  # called once, from the game's module loader 0x803203EC (0x80320478)
+8037315C OSUnlink             OSUnlink  # called once, from 0x80320398
 
 # --- OS: hardware initialisation with no native counterpart ---
-80370D7C nop        # __OSInitAudioSystem (DSP reset, ARAM probe)
-80370F38 nop        # __OSStopAudioSystem
-803735CC nop        # __OSInitMemoryProtection (Config24MB/RealMode via rfi)
+80370D7C nop                  __OSInitAudioSystem  # __OSInitAudioSystem (DSP reset, ARAM probe)
+80370F38 nop                  __OSStopAudioSystem  # __OSStopAudioSystem
+803735CC nop                  __OSInitMemoryProtection  # __OSInitMemoryProtection (Config24MB/RealMode via rfi)
 
 # --- C library: block copies and fills (runtime/src/hle_misc.c) ---
-8000E41C memcpy
-8000E334 memset
-8039A568 memmove
+8000E41C memcpy               memcpy
+8000E334 memset               memset
+8039A568 memmove              memmove
 
 # --- Frame pacing (runtime/src/frame_pacing.c) ---
 # The Ninja-layer flip: VISetNextFrameBuffer, wait until 2 retraces since the last flip (interval set once
 # at boot by 803DD080), VIFlush, VIWaitForRetrace. hle_frame_end runs the game's own flip unchanged and
 # only adds the host pause, perftest marks and the [pace] log line.
-803DCF2C frame_end
+803DCF2C frame_end            present_frame_and_wait_vsync
 
 # --- Movies (runtime/src/movie_xfb.c): the opening movies are written with the CPU into the XFB as YUYV
 # (0x80143C00 -> this converter -> VISetNextFrameBuffer), never through GX; shown natively instead ---
-80143988 movie_xfb
+80143988 movie_xfb            pack_movie_frame__FP16MovieFramePlanes
 # movie.rel's MPEG-1 slice decoder (runtime/src/movie_mpeg.c): every slice decoded natively, bit for bit as the
 # game's own code; headers, reference frames, audio and timing stay the game's (0x8180E7E0 calls it per slice)
-8180E498 movie_slice
+8180E498 movie_slice          -
 
 # --- GX: matrix writers (runtime/src/hle_gx.c): one copy into the pipe batch instead of 9-12 paired-single stores ---
-8038EA3C WriteMTXPS4x3   # called by GXLoadPosMtxImm 8038EAC8, GXLoadTexMtxImm 8038EB80 and others
-8038EA70 WriteMTXPS3x3   # called by GXLoadNrmMtxImm 8038EB04
+8038EA3C WriteMTXPS4x3        WriteMTXPS4x3  # called by GXLoadPosMtxImm 8038EAC8, GXLoadTexMtxImm 8038EB80 and others
+8038EA70 WriteMTXPS3x3        WriteMTXPS3x3from3x4  # called by GXLoadNrmMtxImm 8038EB04
 
 # --- 16:9 widescreen (runtime/src/pso_wide.c, docs/widescreen-research.md build A); in 4:3 the game's own work ---
-803D676C wide_perspective    # set_perspective_projection_from_fov: aspect x k, same vertical angle (not the radar's, 801F93F0)
-8022A87C render_nodes        # TObject::render_nodes: the task tree walk, natively; tells the GP which object draws
-803E20B0 screen_space_matrix # load_screen_space_matrix: marks position matrix 0 as the 2D (screen space) matrix
+803D676C wide_perspective     set_perspective_projection_from_fov  # set_perspective_projection_from_fov: aspect x k, same vertical angle (not the radar's, 801F93F0)
+8022A87C render_nodes         render_nodes__7TObjectFv  # TObject::render_nodes: the task tree walk, natively; tells the GP which object draws
+803E20B0 screen_space_matrix  load_screen_space_matrix  # load_screen_space_matrix: marks position matrix 0 as the 2D (screen space) matrix
 
 # --- The game's model routine (runtime/src/cull.c): models wholly outside the view skip their meshes ---
-803DB510 ModelDraw   # 803DC76C matrix load, 803DC600 state, 803DC460 meshes (display lists), 803DC6F4 restore
+803DB510 ModelDraw            draw_ginja_model  # 803DC76C matrix load, 803DC600 state, 803DC460 meshes (display lists), 803DC6F4 restore
 
 # --- Online play (runtime/src/net_native.c): native sockets in place of the Network SDK (avetcp.a 1.16.1) ---
 # Every library function the game's code calls (docs/online-research.md, "Findings: network library map").
 # The game's own stack, BBA driver and modem driver never run; no BBA is modelled on EXI.
 # Adapter and link
-8042EE4C net_adapter_type    # ntUtl: type 5 (Broadband Adapter); callers 0x80145ACC 0x80145DCC 0x80146168 0x8014619C
-80426BD8 net_link_status     # BBA driver link status; 0x8014626C (link wait), 0x80146878 (every frame online)
-80426C34 net_media_mode      # 0x80146B94 (mode 4)
+8042EE4C net_adapter_type     get_network_adapter_type__FPl  # ntUtl: type 5 (Broadband Adapter); callers 0x80145ACC 0x80145DCC 0x80146168 0x8014619C
+80426BD8 net_link_status      query_link_status  # BBA driver link status; 0x8014626C (link wait), 0x80146878 (every frame online)
+80426C34 net_media_mode       AT_SetEtherNegoMode  # 0x80146B94 (mode 4)
 # Stack lifecycle (0x80146908 start, 0x801468A0 stop)
-803F8470 net_stack_memory    # 0x80146964: the game's heap for the stack (pool set-up)
-80421674 net_stack_init      # 0x80146968: avetcp init (banner, module inits, BBA attach)
-80421620 net_stack_term      # 0x801468D0
-804073B8 net_module_init     # 0x80146B3C
-80407358 net_module_term     # 0x80146AE8
-8040876C net_iface_open      # 0x80146B4C: interface id (0x805D2D00)
-8040874C net_iface_close     # 0x80146ACC
-804150EC net_ip_init         # 0x80146B98 (must return 0)
-8041509C net_ip_term         # 0x80146AB0
+803F8470 net_stack_memory     AT_SetWorkArea  # 0x80146964: the game's heap for the stack (pool set-up)
+80421674 net_stack_init       avetcp_init  # 0x80146968: avetcp init (banner, module inits, BBA attach)
+80421620 net_stack_term       avetcp_term  # 0x801468D0
+804073B8 net_module_init      arp_start  # 0x80146B3C
+80407358 net_module_term      arp_term  # 0x80146AE8
+8040876C net_iface_open       dix_init  # 0x80146B4C: interface id (0x805D2D00)
+8040874C net_iface_close      dix_term  # 0x80146ACC
+804150EC net_ip_init          init_loopback  # 0x80146B98 (must return 0)
+8041509C net_ip_term          loopback_shutdown  # 0x80146AB0
 # DHCP and interface set-up (BBA path 0x80146B08, DHCP 0x801465C0)
-80424E44 net_dhcp_start      # 0x801465E4
-8042455C net_dhcp_hostname   # 0x8014661C
-80424D58 net_dhcp_request    # 0x80146660: IP to *r7 (0x805D56D8), mask to *r8
-8042489C net_dhcp_gateway    # 0x8014667C: gateway to *r4 (0x805D56E4)
-8042474C net_dhcp_lease      # 0x8014669C
-80424910 net_dhcp_dns        # 0x801466C8: DNS servers to *r5, *r6 (0x805D56DC, 0x805D56E0)
-804245DC net_dhcp_state      # 0x80146760 (read every frame online by 0x80139770; < 0 = lost)
-80424CF4 net_dhcp_release    # 0x80146A1C
-80424CA8 net_dhcp_stop       # 0x80146A2C
-8042315C net_if_addr_set     # 0x80146C38, 0x801477FC
-80423064 net_if_addr_remove  # 0x80146A54, 0x801472A4
-80421A50 net_route_add       # 0x80146300
-804219D0 net_route_delete    # 0x801462B8
+80424E44 net_dhcp_start       DHCP_init  # 0x801465E4
+8042455C net_dhcp_hostname    DHCP_hostname  # 0x8014661C
+80424D58 net_dhcp_request     dhcp_discover_and_request  # 0x80146660: IP to *r7 (0x805D56D8), mask to *r8
+8042489C net_dhcp_gateway     DHCP_get_gateway  # 0x8014667C: gateway to *r4 (0x805D56E4)
+8042474C net_dhcp_lease       dhcp_get_lease_times  # 0x8014669C
+80424910 net_dhcp_dns         DHCP_get_dns  # 0x801466C8: DNS servers to *r5, *r6 (0x805D56DC, 0x805D56E0)
+804245DC net_dhcp_state       get_task_count  # 0x80146760 (read every frame online by 0x80139770; < 0 = lost)
+80424CF4 net_dhcp_release     DHCP_release  # 0x80146A1C
+80424CA8 net_dhcp_stop        dhcp_stop  # 0x80146A2C
+8042315C net_if_addr_set      if_config  # 0x80146C38, 0x801477FC
+80423064 net_if_addr_remove   if_down  # 0x80146A54, 0x801472A4
+80421A50 net_route_add        route4_add  # 0x80146300
+804219D0 net_route_delete     route4_del  # 0x801462B8
 # DNS (game lookup 0x80078D54, resolver set-up 0x801471A0)
-8040A45C net_dns_init        # 0x801471B0
-8040A3C0 net_dns_term        # 0x80147184
-8040AD64 net_dns_clear       # 0x80147180
-8040ADE8 net_dns_add_server  # 0x801471F0, 0x8014721C
-8040A8B0 net_dns_start       # 0x80078DB8
-8040A698 net_dns_poll        # 0x80078E0C (polled every frame, up to 5400 times)
-8040A630 net_dns_free        # 0x80078F30
+8040A45C net_dns_init         dns_init  # 0x801471B0
+8040A3C0 net_dns_term         dns_term  # 0x80147184
+8040AD64 net_dns_clear        dns_clear_server  # 0x80147180
+8040ADE8 net_dns_add_server   dns_set_server  # 0x801471F0, 0x8014721C
+8040A8B0 net_dns_start        dns_open_addr  # 0x80078DB8
+8040A698 net_dns_poll         dns_get_addr  # 0x80078E0C (polled every frame, up to 5400 times)
+8040A630 net_dns_free         dns_close  # 0x80078F30
 # TCP (game class 0x8048D494; connect 0x80078A88, receive 0x80078514, send 0x80078620 / 0x8007877C, close 0x80078A14)
-80422DE4 net_tcp_create      # 0x80078AC0
-8042284C net_tcp_option      # 0x80078B00
-80422CFC net_tcp_bind        # 0x80078B20
-80422B8C net_tcp_connect     # 0x80078B5C
-804228E8 net_tcp_status      # 0x800789F4
-8042213C net_tcp_receive     # 0x80078560 (callback 0x80078578)
-80422448 net_tcp_send        # 0x80078710, 0x80078858
-804229F8 net_tcp_close       # 0x80078A34
-8042298C net_tcp_delete      # 0x80078A3C
+80422DE4 net_tcp_create       tcp_create  # 0x80078AC0
+8042284C net_tcp_option       tcp_get_opt  # 0x80078B00
+80422CFC net_tcp_bind         tcp_bind  # 0x80078B20
+80422B8C net_tcp_connect      tcp_connect  # 0x80078B5C
+804228E8 net_tcp_status       tcp_stat  # 0x800789F4
+8042213C net_tcp_receive      tcp_receive  # 0x80078560 (callback 0x80078578)
+80422448 net_tcp_send         tcp_send  # 0x80078710, 0x80078858
+804229F8 net_tcp_close        tcp_abort  # 0x80078A34
+8042298C net_tcp_delete       tcp_delete  # 0x80078A3C
 # UDP (game class 0x8048D43C; peer sockets 0x80135208)
-80421DEC net_udp_open        # 0x80078330 (callback 0x80078378)
-80421BAC net_udp_send        # 0x800781A0, 0x8007824C
-80421B3C net_udp_close       # 0x80078284
+80421DEC net_udp_open         udp_open  # 0x80078330 (callback 0x80078378)
+80421BAC net_udp_send         udp_send  # 0x800781A0, 0x8007824C
+80421B3C net_udp_close        udp_close  # 0x80078284
 # PPP and modem: fail (only the modem and PPPoE paths use them); the game's PPPoE connect runs its DHCP path
-803FB01C net_ppp_init        # 0x80146328, 0x80146998
-803FAFDC net_ppp_term        # 0x80146A8C, 0x801472C8
-803FB280 net_ppp_start       # 0x80146414, 0x801476F8
-803FAEA0 net_ppp_mode        # 0x8014640C
-803FB120 net_ppp_modem       # 0x801475C4
-803FB184 net_ppp_status      # 7 callers (0x80328590 only on the modem path)
-803FB1A4 net_ppp_disconnect  # 5 callers
-80146314 net_pppoe_as_dhcp   # game code: the PPPoE connect (0x80146BEC); calls the game's DHCP path 0x801465C0
+803FB01C net_ppp_init         ppp_init  # 0x80146328, 0x80146998
+803FAFDC net_ppp_term         ppp_term  # 0x80146A8C, 0x801472C8
+803FB280 net_ppp_start        ppp_start  # 0x80146414, 0x801476F8
+803FAEA0 net_ppp_mode         ppp_get_opt  # 0x8014640C
+803FB120 net_ppp_modem        ppp_set_modem_property  # 0x801475C4
+803FB184 net_ppp_status       ppp_stat  # 7 callers (0x80328590 only on the modem path)
+803FB1A4 net_ppp_disconnect   ppp_stop  # 5 callers
+80146314 net_pppoe_as_dhcp    connect_pppoe__FPl  # game code: the PPPoE connect (0x80146BEC); calls the game's DHCP path 0x801465C0
 # Network settings (Sega's settings storage 0x803F2F1C-0x803F632C): a built-in profile, no card file
-80145A94 net_settings_load   # game code: boot 0x80146218, online menu 0x8032C664, browser scene 0x803354B4
+80145A94 net_settings_load    load_network_info__Fv  # game code: boot 0x80146218, online menu 0x8032C664, browser scene 0x803354B4
 # Other programs on the disc and resets: logged ([boot] lines) instead of a silent hang
-8007F970 boot_browser        # game code: starts switcher.dol (the web browser); 0x8007FA7C, 0x8007F8BC
-80373C80 boot_reset          # OSResetSystem: logged, then the original
+8007F970 boot_browser         launch_switcher_dol__FPCc  # game code: starts switcher.dol (the web browser); 0x8007FA7C, 0x8007F8BC
+80373C80 boot_reset           OSResetSystem  # OSResetSystem: logged, then the original
 # Chat (runtime/src/chat_kbd.c): a virtual US keyboard on keyboard channel 3 while the network is up; every
 # other channel, and all channels offline, run the game's keyboard library (0x803F0048-0x803F1E90) as before
-803F1548 kbd_type            # keyboard layout of a channel; 0x80132048
-803F1604 kbd_read            # key codes held now; 0x80132004 (SI callback, via 0x8013206C), 0x80132110, 0x801327F8
-803F0E90 kbd_detect          # start detection on a channel; 0x8013212C, 0x8013280C
+803F1548 kbd_type             get_keyboard_port_layout  # keyboard layout of a channel; 0x80132048
+803F1604 kbd_read             poll_keyboard_port  # key codes held now; 0x80132004 (SI callback, via 0x8013206C), 0x80132110, 0x801327F8
+803F0E90 kbd_detect           reset_keyboard_port  # start detection on a channel; 0x8013212C, 0x8013280C
 # Right-stick camera (runtime/src/cam_stick.c, settings "Right stick: Camera"); with Menus (the default) each
 # hook only runs the game's own function. TCameraFollow (vtable 0x80488E00), called once each from run_task
 # 0x8006E310 (0x8006E680 and 0x8006E688); the C-stick from the pad update 0x801A62E0
-8006D6DC cam_motion          # update_follow_motion_state: the yaw stays where the player put it
-8006D95C cam_position        # calc_follow_position: right stick yaw and eye height, then the game's eye
-801A6A5C cam_cstick          # map_c_stick_to_buttons: no C-stick direction bits while the stick turns the camera
+8006D6DC cam_motion           update_follow_motion_state__9TCamZeldaFv  # update_follow_motion_state: the yaw stays where the player put it
+8006D95C cam_position         calc_follow_position__9TCamZeldaFv  # calc_follow_position: right stick yaw and eye height, then the game's eye
+801A6A5C cam_cstick           map_c_stick_to_buttons__FP22ControllerInputContextssl  # map_c_stick_to_buttons: no C-stick direction bits while the stick turns the camera
