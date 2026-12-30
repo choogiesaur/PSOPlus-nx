@@ -1,0 +1,14 @@
+# Untabled switch dispatches that are allowed (checked by tools/check_untabled.py).
+#
+# gcrecomp turns a Metrowerks jump-table switch into a C switch by recovering its table; a bctr it
+# cannot table falls back to ppc_dispatch, which resolves only function entries. A genuine jump
+# table that was lost therefore crashes at runtime on a mid-function case address. The retail build
+# has exactly ONE untabled bctr, and it is benign -- a function-pointer dispatch whose targets are
+# real function entries, which ppc_dispatch resolves. Any untabled switch not listed here fails the
+# build. See docs/self-healing-addresses.md.
+#
+# Each key is (containing-function size, offset of the switch within that function); both are
+# invariant across a DOL rebuild, so this one list matches on every mod.
+#
+#  size    offset   note
+  0x28     0x24     # MSL __cvt area: a function-pointer dispatch; its targets are real entries

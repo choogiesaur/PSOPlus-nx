@@ -129,6 +129,12 @@ if _delf_abs and os.path.exists(_delf_abs):
     RECOMP_INPUTS += [_msym, _mhle]
     print("configure: modded build - recompiling baserom/PsoV3.dol with maps healed from %s" % _delf_env, flush=True)
 
+import subprocess
+# Guard: runtime code must reach guest addresses by name (a game_addrs_generated.h macro), never a
+# hard-coded 0x80xxxxxx literal -- a literal is silently wrong on a rebuilt (modded) DOL. Fails the
+# build naming any unhealed literal. See docs/self-healing-addresses.md.
+subprocess.check_call([sys.executable, "-I", "tools/check_literals.py"], cwd=ROOT)
+
 gen_c = sorted(glob.glob(os.path.join(ROOT, GEN, "code_*.c")))
 report = os.path.join(ROOT, GEN, "report.txt")
 stale = not gen_c or not os.path.exists(report) or any(
@@ -143,6 +149,12 @@ if stale:
         os.remove(p)
     subprocess.check_call([sys.executable, "tools/recomp/gcrecomp.py", "config/GPOE8P", "baserom", GEN]
                           + RECOMP_OVERRIDES, cwd=ROOT)
+    # Guard: no Metrowerks jump table was lost in translation (a lost one dispatches to a mid-
+    # function address and crashes at runtime). Differential against the known-benign vanilla set.
+    _symbols_map = RECOMP_OVERRIDES[1] if RECOMP_OVERRIDES else "config/GPOE8P/symbols.txt"
+    subprocess.check_call([sys.executable, "-I", "tools/check_untabled.py",
+                           "--report", os.path.join(GEN, "report.txt"), "--symbols", _symbols_map,
+                           "--baseline", "config/GPOE8P/untabled_switches.txt"], cwd=ROOT)
     gen_c = sorted(glob.glob(os.path.join(ROOT, GEN, "code_*.c")))
 gen_c = [os.path.relpath(p, ROOT).replace("\\", "/") for p in gen_c] + [GEN + "/table.c"]
 rt_c = sorted(os.path.relpath(p, ROOT).replace("\\", "/") for p in glob.glob(os.path.join(ROOT, "runtime/src/*.c")))
@@ -377,8 +389,11 @@ with open(os.path.join(ROOT, "build.ninja"), "w") as f:
     n.rule("cxx", "$cxx -MMD -MF $out.d $cxxflags $extra -c $in -o $out", depfile="$out.d", deps="gcc",
            description="CXX $in")
     n.rule("link", "$cxx $in -o $out $ldflags", description="LINK $out")
-    n.rule("recomp", "%s tools/recomp/gcrecomp.py config/GPOE8P baserom %s" % (
-               py, " ".join([GEN] + RECOMP_OVERRIDES)),
+    n.rule("recomp", "%s tools/recomp/gcrecomp.py config/GPOE8P baserom %s && "
+                     "%s -I tools/check_untabled.py --report %s/report.txt --symbols %s "
+                     "--baseline config/GPOE8P/untabled_switches.txt" % (
+               py, " ".join([GEN] + RECOMP_OVERRIDES), py, GEN,
+               RECOMP_OVERRIDES[1] if RECOMP_OVERRIDES else "config/GPOE8P/symbols.txt"),
            description="RECOMP", restat=True, pool="console",
            generator=True)  # no ninja log yet (first build) must not mean "recompile again": mtimes decide
 

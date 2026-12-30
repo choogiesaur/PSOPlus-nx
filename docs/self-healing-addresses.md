@@ -103,22 +103,48 @@ Everything the recompiler and the runtime key to a guest address now resolves by
 | Input | Generator | Modded addresses come from |
 |---|---|---|
 | `runtime/src/*.c` runtime hooks (via `game_addrs_generated.h`) | `gen_game_addrs.py` | decomp ELF (tier 1), else fallback |
-| `hle.txt` — 80 HLE replacements | `gen_hle.py` (3rd `SYMBOL` column) | decomp ELF |
-| `symbols.txt` — gcrecomp's function-entry map | `gen_symbols.py` | decomp ELF directly |
+| `hle.txt` — HLE replacements | `gen_hle.py` (3rd `SYMBOL` column) | decomp ELF |
+| `symbols.txt` — gcrecomp's function **and jump-table** map | `regen_symbols.py` (dtk) | dtk's analysis of the modded DOL; the seed's one name healed from the ELF |
 
 The runtime hooks were folded file by file: `game_addrs.h`, `pso_wide.c/.h`, `cull.c`,
-`cam_stick.c`, `chat_kbd.c`, `movie_xfb.c`, `hle_gx.c`, `frame_pacing.c`. The only hard-coded
-guest addresses left are in `net_native.c` (online, out of scope) and `movie_mpeg.c` (movie.rel —
-a separate module a DOL rebuild does not move).
+`cam_stick.c`, `chat_kbd.c`, `movie_xfb.c`, `hle_gx.c`, `frame_pacing.c`, and `net_native.c`
+(its settings-load path runs at boot even offline, so its call-by-address targets and data
+globals are healed too). The only hard-coded guest addresses left are in `movie_mpeg.c`, and they
+point at `movie.rel` — a separate module at a fixed base that a DOL rebuild does not move.
 
-`symbols.txt` is **derived straight from the decomp ELF** (`gen_symbols.py`) rather than by
-re-running dtk on the modded DOL. The ELF is the authoritative, consistent symbol source (same
-link as the DOL), and using it avoids dtk's binary re-analysis, which trips on a modded layout
-(e.g. `Invalid virtual data range` at the `.text`/`.ctors` boundary). gcrecomp names functions
-`f_<addr>` by address, so only a few CW/TRK helper *names* must match (they do) and it re-validates
-jump tables itself; the ELF-derived entry set matches dtk's (27,577 vs 27,573, the difference being
-the mod's own functions). `tools/regen_symbols.py` keeps the dtk route available — it reproduces the
-committed vanilla map byte for byte — but it is not the modded path.
+`symbols.txt` comes from **dtk's analysis of the modded DOL** (`regen_symbols.py`), *not* the ELF.
+Metrowerks compiles a large `switch` to a jump table (an array of case addresses in `.data`/
+`.rodata`); gcrecomp must recover each table to translate the `bctr` into a local switch, or it
+falls back to a runtime dispatch that only resolves function entries and crashes on a mid-function
+case address. Those tables are **not symbols the compiler emits** — dtk *synthesizes* them during
+analysis — so an ELF-derived map has zero jump tables and every table-driven switch breaks. dtk
+runs cleanly on a typical modded DOL and produces them. (`tools/gen_symbols.py`, the ELF-derived
+map, is left in the tree but no longer wired in; `regen_symbols.py` also reproduces the committed
+vanilla map byte for byte.)
+
+One subtlety the switch to dtk exposed: gcrecomp's entry-discovery (`_fixpoint`) must **not** decode
+`movie.rel`'s branches into the DOL by their raw offset. A REL→DOL branch is relocated, so the raw
+offset is only the addend for the DOL `movie.rel` was linked against (retail); on a rebuilt DOL it
+lands at a stale mid-function address, which would be added as a bogus entry, split the function,
+and make its jump table get rejected. `_fixpoint` skips REL→DOL raw branches (`Image.in_rel`).
+
+## Build-time guards
+
+Two checks run during `configure.py` and fail the build with a precise message instead of letting
+a mismatch reach the Switch. Both are cheap and cover the two classes that caused real crashes:
+
+- **`tools/check_untabled.py`** — a differential guard against the known-good vanilla build. gcrecomp
+  records every untabled switch dispatch in `report.txt`; the retail build has exactly one, and it is
+  benign (a function-pointer dispatch whose targets are real entries). Any untabled switch not on the
+  committed allowlist (`config/GPOE8P/untabled_switches.txt`, keyed by containing-function *size* and
+  *offset* so one list matches every mod) fails the build — catching a lost jump table before it can
+  crash.
+- **`tools/check_literals.py`** — scans `runtime/src` for raw `0x80xxxxxx` guest-address literals in
+  code (comments and strings ignored). Only the fixed low-memory OS/ABI area (`<= 0x80003100`),
+  `third_party/`, and non-address magic constants (`config/GPOE8P/literal_allowlist.txt`) are
+  allowed; anything else is an unhealed address and fails the build, naming the file and line. This
+  enforces by construction the invariant that runtime code reaches game addresses only through the
+  manifest.
 
 ## Building a modded DOL end to end
 

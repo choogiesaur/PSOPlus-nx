@@ -1,0 +1,9 @@
+# Non-address 0x80xxxxxx magic constants allowed in runtime code (checked by tools/check_literals.py).
+#
+# Addresses that move with a rebuilt DOL must NOT be listed here -- heal them via
+# config/GPOE8P/runtime_addrs.txt instead. This file is only for 0x80-range values that are not
+# guest addresses at all. Fixed low-memory OS/ABI globals and the boot block (<= 0x80003100) and
+# vendored runtime/src/third_party/ code are allowed structurally and need not be listed.
+#
+#  value       note
+  0x8071FEED  # dsp.c: the DSP ROM boot-handshake mail token (a magic value, not an address)
