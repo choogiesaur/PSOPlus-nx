@@ -111,8 +111,12 @@ class Image:
 
 
 class GcRecompiler:
-    def __init__(self, config_dir, baserom):
+    def __init__(self, config_dir, baserom, symbols_path=None, hle_path=None):
         self.config_dir = config_dir
+        # A modded build overrides the game's symbol map and HLE map with copies healed to the
+        # rebuilt DOL (tools/gen_symbols.py, tools/gen_hle.py); the committed ones stay vanilla.
+        self.symbols_override = symbols_path
+        self.hle_override = hle_path
         files = {"dol": "main.dol", "rel": "_Main.rel"}
         rc = os.path.join(config_dir, "recomp.txt")
         if os.path.exists(rc):
@@ -134,7 +138,7 @@ class GcRecompiler:
         self.entries = set()
         self.jt_targets = collections.defaultdict(set)  # function start -> case targets
         self.jt_count = 0
-        self._load_dtk(os.path.join(config_dir, "symbols.txt"), rel=False)
+        self._load_dtk(self.symbols_override or os.path.join(config_dir, "symbols.txt"), rel=False)
         if self.rel:
             # decomp-toolkit writes a module's symbols to CONFIG_DIR/<module name>/ (the file name's stem)
             mod_dir = os.path.join(config_dir, os.path.splitext(self.rel_file)[0])
@@ -142,7 +146,7 @@ class GcRecompiler:
             self._load_dtk(os.path.join(mod_dir, "symbols.txt"), rel=True)
         self.entries.add(self.dol.entry)
         self.hooks = {}  # address -> hle name
-        hle = os.path.join(config_dir, "hle.txt")
+        hle = self.hle_override or os.path.join(config_dir, "hle.txt")
         if os.path.exists(hle):
             for ln, line in enumerate(open(hle), 1):
                 line = line.split("#")[0].strip()
@@ -579,5 +583,8 @@ if __name__ == "__main__":
     ap.add_argument("baserom")
     ap.add_argument("outdir")
     ap.add_argument("--insns-per-file", type=int, default=20000)
+    ap.add_argument("--symbols", help="override CONFIG_DIR/symbols.txt (a modded DOL's healed map)")
+    ap.add_argument("--hle", help="override CONFIG_DIR/hle.txt (a modded DOL's healed HLE map)")
     a = ap.parse_args()
-    GcRecompiler(a.config_dir, a.baserom).run(a.outdir, a.insns_per_file)
+    GcRecompiler(a.config_dir, a.baserom, symbols_path=a.symbols, hle_path=a.hle).run(
+        a.outdir, a.insns_per_file)

@@ -89,6 +89,35 @@ RECOMP_INPUTS = ["tools/recomp/gcrecomp.py", "tools/recomp/ppc2c.py", "tools/rec
                  "baserom/PsoV3.dol", "baserom/movie.rel"] + [
     p for p in ("config/GPOE8P/hle.txt", "config/GPOE8P/patches.txt", "config/GPOE8P/hot_functions.txt")
     if os.path.exists(os.path.join(ROOT, p))]
+
+# A modded build: PSO_DECOMP_ELF names the decomp build's psov3.elf for the rebuilt DOL now in
+# baserom/PsoV3.dol. The DOL is stripped of names, so the game-specific symbol map and HLE address
+# map are regenerated from the ELF (tools/gen_symbols.py, tools/gen_hle.py); runtime addresses heal
+# the same way below (genaddrs). The committed config/GPOE8P maps stay vanilla; the healed copies go
+# to build/gen and override them when recompiling. See docs/self-healing-addresses.md.
+RECOMP_OVERRIDES = []
+_delf_env = os.environ.get("PSO_DECOMP_ELF")
+_delf_abs = (_delf_env if os.path.isabs(_delf_env) else os.path.join(ROOT, _delf_env)) if _delf_env else None
+if _delf_abs and os.path.exists(_delf_abs):
+    import subprocess
+    os.makedirs(os.path.join(ROOT, GEN), exist_ok=True)
+
+    def _write_if_changed(rel_out, argv):  # keep mtime stable when unchanged, so reconfigure needn't recompile
+        new = subprocess.check_output([sys.executable, "-I"] + argv, cwd=ROOT)
+        path = os.path.join(ROOT, rel_out)
+        if not os.path.exists(path) or open(path, "rb").read() != new:
+            open(path, "wb").write(new)
+
+    _msym, _mhle = GEN + "/symbols.txt", GEN + "/hle.txt"
+    _write_if_changed(_msym, ["tools/gen_symbols.py", _delf_abs])
+    _write_if_changed(_mhle, ["tools/gen_hle.py", "config/GPOE8P/hle.txt", "--elf", _delf_abs,
+                              "--symbols", "config/GPOE8P/symbols.txt",
+                              "--fallback", "config/GPOE8P/symbols_extra.txt"])
+    RECOMP_OVERRIDES = ["--symbols", _msym, "--hle", _mhle]
+    RECOMP_INPUTS = [p for p in RECOMP_INPUTS if p not in ("config/GPOE8P/symbols.txt", "config/GPOE8P/hle.txt")]
+    RECOMP_INPUTS += [_msym, _mhle]
+    print("configure: modded build - recompiling baserom/PsoV3.dol with maps healed from %s" % _delf_env, flush=True)
+
 gen_c = sorted(glob.glob(os.path.join(ROOT, GEN, "code_*.c")))
 report = os.path.join(ROOT, GEN, "report.txt")
 stale = not gen_c or not os.path.exists(report) or any(
@@ -101,7 +130,8 @@ if stale:
     print("recompiling (build/gen is empty or older than its inputs)", flush=True)
     for p in gen_c:
         os.remove(p)
-    subprocess.check_call([sys.executable, "tools/recomp/gcrecomp.py", "config/GPOE8P", "baserom", GEN], cwd=ROOT)
+    subprocess.check_call([sys.executable, "tools/recomp/gcrecomp.py", "config/GPOE8P", "baserom", GEN]
+                          + RECOMP_OVERRIDES, cwd=ROOT)
     gen_c = sorted(glob.glob(os.path.join(ROOT, GEN, "code_*.c")))
 gen_c = [os.path.relpath(p, ROOT).replace("\\", "/") for p in gen_c] + [GEN + "/table.c"]
 rt_c = sorted(os.path.relpath(p, ROOT).replace("\\", "/") for p in glob.glob(os.path.join(ROOT, "runtime/src/*.c")))
@@ -336,7 +366,8 @@ with open(os.path.join(ROOT, "build.ninja"), "w") as f:
     n.rule("cxx", "$cxx -MMD -MF $out.d $cxxflags $extra -c $in -o $out", depfile="$out.d", deps="gcc",
            description="CXX $in")
     n.rule("link", "$cxx $in -o $out $ldflags", description="LINK $out")
-    n.rule("recomp", "%s tools/recomp/gcrecomp.py config/GPOE8P baserom %s" % (py, GEN),
+    n.rule("recomp", "%s tools/recomp/gcrecomp.py config/GPOE8P baserom %s" % (
+               py, " ".join([GEN] + RECOMP_OVERRIDES)),
            description="RECOMP", restat=True, pool="console",
            generator=True)  # no ninja log yet (first build) must not mean "recompile again": mtimes decide
 
