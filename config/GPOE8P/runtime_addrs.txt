@@ -117,8 +117,21 @@ FN_WRITE_MTX_PS3X3_ORIG = orig WriteMTXPS3x3from3x4
 # --- Frame pacing (runtime/src/frame_pacing.c) ---
 FN_PRESENT_FRAME_ORIG = orig present_frame_and_wait_vsync
 
-# --- Online stubs that still call into the game (runtime/src/net_native.c) ---
-# Online play is out of scope, but net_native.c is still compiled and linked, so these two
-# recompiled-function references must track a rebuilt DOL or the link fails with undefined f_<addr>.
+# --- net_native.c: game functions it calls and game data it reads/writes by address ---
+# The network *settings load* runs at boot even offline, so these must track a rebuilt DOL;
+# an unhealed call target lands mid-function and the dispatcher faults. (The online-only hles
+# dispatch nothing by literal -- they are wired through hle.txt, which heals separately.)
 FN_OS_RESET_SYSTEM_ORIG = orig OSResetSystem
 FN_APPLY_DHCP_CONFIG    = func apply_dhcp_network_config__FPl
+# Settings-storage + scene-change functions, called via call_guest3 (address form).
+NET_OPEN_CONFIG         = open_network_config__FlPvl
+NET_CLOSE_CONFIG        = close_network_config__Fv
+FN_REQUEST_MAIN_PHASE   = request_main_phase__F13main_phase_id
+# Network-settings globals it reads/writes directly.
+NET_CACHED_ADAPTER_TYPE = cached_adapter_type
+NET_INFO_FLAGS          = network_info_flags
+NET_CONFIG_OPEN         = network_config_open
+NET_INFO_WORK           = network_info_work
+NET_CONFIG_BUFFER       = lobby_net_config_buffer
+NET_CONFIG_MODE         = network_config_mode
+MAIN_PHASE_STATE        = main_phase_state

@@ -70,3 +70,14 @@ present_frame_and_wait_vsync = .text:0x803DCF2C; // type:function size:0x10C
 // Online stubs that still call into the game (runtime/src/net_native.c).
 OSResetSystem = .text:0x80373C80; // type:function size:0x278
 apply_dhcp_network_config__FPl = .text:0x801465C0; // type:function size:0x134
+// net_native.c settings-load path: functions called via call_guest3, and globals it touches.
+open_network_config__FlPvl = .text:0x803F3BF8; // type:function size:0xFC
+close_network_config__Fv = .text:0x803F3D60; // type:function size:0x74
+request_main_phase__F13main_phase_id = .text:0x8000F9CC; // type:function size:0x18
+cached_adapter_type = .sbss:0x805D7CC8; // type:object size:0x4
+network_info_flags = .sbss:0x805D56CC; // type:object size:0x2
+network_config_open = .sbss:0x805D56CE; // type:object size:0x2
+network_info_work = .sbss:0x805D56C8; // type:object size:0x4
+lobby_net_config_buffer = .sbss:0x805D79C0; // type:object size:0x4
+network_config_mode = .sbss:0x805D79A4; // type:object size:0x4
+main_phase_state = .bss:0x804FE120; // type:object size:0x18

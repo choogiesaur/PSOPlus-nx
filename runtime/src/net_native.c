@@ -524,7 +524,7 @@ static void backup_card(void) {
 void hle_net_adapter_type(Cpu* c) {
     FIRST_CALL("adapter type (reports a Broadband Adapter)");
     put32(c->r[3], 5);
-    put32(0x805D7CC8, 5);
+    put32(NET_CACHED_ADAPTER_TYPE, 5);
     c->r[3] = 0;
 }
 
@@ -627,16 +627,16 @@ NET_OK(ppp_disconnect, "PPP disconnect")
  * (0x805D56CC bit 0). The game never writes this file (no game call reaches the storage's write functions). */
 void hle_net_settings_load(Cpu* c) {
     FIRST_CALL("network settings load (built-in profile)");
-    put16(0x805D56CC, 0);
-    put32(0x805D7CC8, 5);  /* the adapter type cache (the original asks 0x8042EE4C here) */
-    if (get16(0x805D56CE)) {
-        call_guest3(c, 0x803F3D60, 0, 0, 0);  /* the storage's term, as the original */
-        put16(0x805D56CE, 0);
+    put16(NET_INFO_FLAGS, 0);
+    put32(NET_CACHED_ADAPTER_TYPE, 5);  /* the adapter type cache (the original asks 0x8042EE4C here) */
+    if (get16(NET_CONFIG_OPEN)) {
+        call_guest3(c, NET_CLOSE_CONFIG, 0, 0, 0);  /* the storage's term, as the original */
+        put16(NET_CONFIG_OPEN, 0);
     }
     /* the storage init (0, the game's buffer from 0x801461EC, adapter type: a BBA (5) is passed as 4) */
-    int r = (int32_t)call_guest3(c, 0x803F3BF8, 0, get32(0x805D56C8), 4);
-    put16(0x805D56CE, 1);
-    uint32_t s = get32(0x805D79C0);
+    int r = (int32_t)call_guest3(c, NET_OPEN_CONFIG, 0, get32(NET_INFO_WORK), 4);
+    put16(NET_CONFIG_OPEN, 1);
+    uint32_t s = get32(NET_CONFIG_BUFFER);
     if (r != 0 || !span(s, 0x19D4)) {
         rt_log("[net] network settings: the game's settings storage did not start (%d, struct %08X): no settings", r, s);
         c->r[3] = 0;
@@ -646,8 +646,8 @@ void hle_net_settings_load(Cpu* c) {
     put16(s + 0x028, 0);
     put16(s + 0x206, 4);
     if (span(s + 0x2B0, 1)) st8(s + 0x2B0, 0);
-    put32(0x805D79A4, 2);
-    put16(0x805D56CC, (uint16_t)(get16(0x805D56CC) | 1));
+    put32(NET_CONFIG_MODE, 2);
+    put16(NET_INFO_FLAGS, (uint16_t)(get16(NET_INFO_FLAGS) | 1));
     static int logged;
     if (!logged) {
         logged = 1;
@@ -673,13 +673,13 @@ void hle_boot_browser(Cpu* c) {
         }
         page[63] = 0;
     }
-    uint32_t scene = get32(0x804FE120), prev = get32(0x804FE120 + 0x14);
+    uint32_t scene = get32(MAIN_PHASE_STATE), prev = get32(MAIN_PHASE_STATE + 0x14);
     static uint64_t last_log;
     static unsigned quiet;
     uint64_t now = platform_now_ns();
     if (last_log && now - last_log < 10000000000ull) {  /* at most one line per 10 s */
         quiet++;
-        if (scene == 19 && prev && prev != 19) call_guest3(c, 0x8000F9CC, prev, 0, 0);
+        if (scene == 19 && prev && prev != 19) call_guest3(c, FN_REQUEST_MAIN_PHASE, prev, 0, 0);
         c->r[3] = 1;
         return;
     }
@@ -688,7 +688,7 @@ void hle_boot_browser(Cpu* c) {
     quiet = 0;
     rt_log("[boot] the game tried to start switcher.dol (the disc's web browser, page \"%s\", from %08X): not "
            "supported%s", page, c->lr, scene == 19 && prev ? "; back to the previous screen" : "");
-    if (scene == 19 && prev && prev != 19) call_guest3(c, 0x8000F9CC, prev, 0, 0);
+    if (scene == 19 && prev && prev != 19) call_guest3(c, FN_REQUEST_MAIN_PHASE, prev, 0, 0);
     c->r[3] = 1;
 }
 
