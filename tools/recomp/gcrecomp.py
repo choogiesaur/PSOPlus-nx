@@ -102,6 +102,9 @@ class Image:
     def in_text(self, a):
         return self.region(a) is not None
 
+    def in_rel(self, a):  # within a REL (movie.rel) text region, not the DOL
+        return any(lo <= a < hi for lo, hi in self.rel_text)
+
     def word(self, a):
         lo, hi, data = self.region(a)
         return struct.unpack_from(">I", data, a - lo)[0]
@@ -262,23 +265,31 @@ class GcRecompiler:
 
     def _fixpoint(self):
         # every direct call target is an entry (Metrowerks' _savegpr_NN/_savefpr_NN helpers are
-        # called in the middle of one routine that dtk sees as a single function)
+        # called in the middle of one routine that dtk sees as a single function).
+        # A branch/bl *from* a REL (movie.rel) *into* the DOL is relocated: the raw offset is only
+        # the addend for the DOL movie.rel was linked against (the retail DOL), so on a rebuilt DOL
+        # it points at a stale, mid-function address. Decoding it as a target would add a bogus
+        # entry that splits a function and breaks its jump table -- skip REL->DOL raw branches.
         for lo, hi, data in self.img.regions:
+            src_rel = self.img.in_rel(lo)
             for i in range(0, hi - lo, 4):
                 w = struct.unpack_from(">I", data, i)[0]
                 if (w >> 26) == 18 and (w & 1):
                     t = (sext(w & 0x03FFFFFC, 26) + (0 if w & 2 else lo + i)) & 0xFFFFFFFF
-                    if self.img.in_text(t):
+                    if self.img.in_text(t) and not (src_rel and not self.img.in_rel(t)):
                         self.entries.add(t)
         rounds = 0
         while True:
             self._bounds()
             new = set()
             for lo, hi, data in self.img.regions:
+                src_rel = self.img.in_rel(lo)
                 for i in range(0, hi - lo, 4):
                     a = lo + i
                     t = branch_target(a, struct.unpack_from(">I", data, i)[0])
                     if t is None or not self.img.in_text(t) or t in self.entries:
+                        continue
+                    if src_rel and not self.img.in_rel(t):
                         continue
                     if self.func_of(t) != self.func_of(a):
                         new.add(t)
