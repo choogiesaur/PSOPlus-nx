@@ -57,6 +57,7 @@
 #include "net_dns.h"
 #include "net_native.h"
 #include "runtime.h"
+#include "game_addrs_generated.h"  /* OSResetSystem / DHCP-config refs, resolved by name */
 #include "settings.h"
 
 /* ---------------------------------------------------------------- sockets, portable */
@@ -693,12 +694,12 @@ void hle_boot_browser(Cpu* c) {
 
 /* OSResetSystem 0x80373C80: a reset or a return to the system menu (the game's exit 0x8000F8D8, the DOL chain
  * load 0x8042E914, and 0x801E2C7C / 0x801E2CB8). Logged, then the original runs (it does not return here). */
-void f_80373C80_orig(Cpu* c);
+void FN_OS_RESET_SYSTEM_ORIG(Cpu* c);
 void hle_boot_reset(Cpu* c) {
     rt_log("[boot] the game asked for a system reset (OSResetSystem(%d, 0x%X, %d) from %08X): not supported, the "
            "game stops here; close it from the HOME menu", (int)c->r[3], c->r[4], (int)c->r[5], c->lr);
     fflush(stderr);
-    f_80373C80_orig(c);
+    FN_OS_RESET_SYSTEM_ORIG(c);
 }
 
 /* ---------------------------------------------------------------- DHCP and IP set-up (BBA path 0x80146B08) */
@@ -750,11 +751,11 @@ void hle_net_route_add(Cpu* c) {  /* 0x80421A50(0, 0, gateway) */
 
 /* 0x80146314, the game's PPPoE connect (its settings chose PPPoE): there is no PPP here, so it takes the DHCP
  * path instead (0x801465C0, which calls the DHCP functions above); same argument (the mask out) and results */
-void f_801465C0(Cpu* c);
+void FN_APPLY_DHCP_CONFIG(Cpu* c);
 void hle_net_pppoe_as_dhcp(Cpu* c) {
     FIRST_CALL("PPPoE connect (done as DHCP)");
     rt_log("[net] the game's settings say PPPoE: connecting as DHCP instead (the system's own connection)");
-    f_801465C0(c);
+    FN_APPLY_DHCP_CONFIG(c);
 }
 
 /* PPP and modem (only on the modem and PPPoE paths, which a Broadband Adapter with DHCP never takes): fail */

@@ -116,3 +116,9 @@ FN_WRITE_MTX_PS3X3_ORIG = orig WriteMTXPS3x3from3x4
 
 # --- Frame pacing (runtime/src/frame_pacing.c) ---
 FN_PRESENT_FRAME_ORIG = orig present_frame_and_wait_vsync
+
+# --- Online stubs that still call into the game (runtime/src/net_native.c) ---
+# Online play is out of scope, but net_native.c is still compiled and linked, so these two
+# recompiled-function references must track a rebuilt DOL or the link fails with undefined f_<addr>.
+FN_OS_RESET_SYSTEM_ORIG = orig OSResetSystem
+FN_APPLY_DHCP_CONFIG    = func apply_dhcp_network_config__FPl

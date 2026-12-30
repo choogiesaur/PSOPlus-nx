@@ -66,3 +66,7 @@ WriteMTXPS3x3from3x4 = .text:0x8038EA70; // type:function size:0x44
 
 // Frame pacing (runtime/src/frame_pacing.c).
 present_frame_and_wait_vsync = .text:0x803DCF2C; // type:function size:0x10C
+
+// Online stubs that still call into the game (runtime/src/net_native.c).
+OSResetSystem = .text:0x80373C80; // type:function size:0x278
+apply_dhcp_network_config__FPl = .text:0x801465C0; // type:function size:0x134
