@@ -118,9 +118,19 @@ Metrowerks compiles a large `switch` to a jump table (an array of case addresses
 falls back to a runtime dispatch that only resolves function entries and crashes on a mid-function
 case address. Those tables are **not symbols the compiler emits** — dtk *synthesizes* them during
 analysis — so an ELF-derived map has zero jump tables and every table-driven switch breaks. dtk
-runs cleanly on a typical modded DOL and produces them. (`tools/gen_symbols.py`, the ELF-derived
-map, is left in the tree but no longer wired in; `regen_symbols.py` also reproduces the committed
-vanilla map byte for byte.)
+produces them. (`tools/gen_symbols.py`, the ELF-derived map, is left in the tree but no longer wired
+in; `regen_symbols.py` also reproduces the committed vanilla map byte for byte.)
+
+Because dtk is now on the modded path, it must not choke on a modded DOL's layout. The decomp's
+DOL writer rounds each section's *size* up to an alignment; when a section's last content is not
+already on that boundary the rounded size overshoots the next section's start, so the DOL has
+**overlapping sections** — and dtk rejects that (`Invalid virtual data range … (section: …)`). It is
+layout-dependent: the Check Room DOL happened to land on clean boundaries, but the dummy-enemy DOL
+overlapped `.text`/`.ctors` by 0x10 and aborted dtk. On hardware the loader copies the later section
+over the overshoot, so those bytes are dead; `regen_symbols.clamp_overlaps` trims each section's
+size down to the next section's start before dtk sees the DOL (a no-op on a clean DOL — vanilla
+still reproduces byte for byte), dropping only overwritten bytes and never a real function. This is
+what lets an *arbitrary* mod's DOL through dtk, not just one that happens to align.
 
 One subtlety the switch to dtk exposed: gcrecomp's entry-discovery (`_fixpoint`) must **not** decode
 `movie.rel`'s branches into the DOL by their raw offset. A REL→DOL branch is relocated, so the raw

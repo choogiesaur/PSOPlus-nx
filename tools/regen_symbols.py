@@ -17,6 +17,32 @@ import argparse, hashlib, os, re, shutil, struct, subprocess, sys, tempfile
 SYM_RE = re.compile(r"^(\s*[A-Za-z_$@][\w$@]*\s*=\s*\.[\w.$]+:0x)([0-9A-Fa-f]+)(;.*)$")
 
 
+def clamp_overlaps(data):
+    """Trim DOL section sizes so no section overlaps the next (by address).
+
+    elf2dol rounds each section's *size* up to an alignment; when the last content in a section is
+    not already on that boundary the rounded size overshoots the next section's start, so the DOL
+    has overlapping sections. dtk rejects that ("Invalid virtual data range ... (section: ...)").
+    On hardware the loader copies the later section over the overshoot, so the overshoot bytes are
+    dead -- trimming each size down to the next section's start drops only bytes that are
+    overwritten anyway, and never a real function (the last one ends at the next section's start).
+    The DOL header holds 18 sections: file offsets at 0x00, addresses at 0x48, sizes at 0x90.
+    Returns (patched_bytes, n_clamped).
+    """
+    b = bytearray(data)
+    adr = struct.unpack_from(">18I", b, 0x48)
+    siz = struct.unpack_from(">18I", b, 0x90)
+    order = sorted((adr[i], i) for i in range(18) if siz[i])
+    n = 0
+    for k in range(len(order) - 1):
+        i = order[k][1]
+        nxt = order[k + 1][0]
+        if adr[i] + siz[i] > nxt:
+            struct.pack_into(">I", b, 0x90 + 4 * i, nxt - adr[i])
+            n += 1
+    return bytes(b), n
+
+
 def elf_syms(path):
     data = open(path, "rb").read()
     if data[:4] != b"\x7fELF":
@@ -82,12 +108,19 @@ def main():
     ap.add_argument("--out", required=True, help="where to write the regenerated symbols.txt")
     a = ap.parse_args()
 
-    sha1 = hashlib.sha1(open(a.baserom, "rb").read()).hexdigest()
+    dol_bytes, nclamp = clamp_overlaps(open(a.baserom, "rb").read())
     movie_sha1 = hashlib.sha1(open(a.movie, "rb").read()).hexdigest()
 
     work = tempfile.mkdtemp(prefix="regen_symbols_")
     try:
         os.makedirs(os.path.join(work, "movie"), exist_ok=True)
+        if nclamp:
+            dol_obj = os.path.join(work, "PsoV3.clamped.dol")
+            open(dol_obj, "wb").write(dol_bytes)
+            sys.stderr.write("regen_symbols: clamped %d overlapping DOL section(s) for analysis\n" % nclamp)
+        else:
+            dol_obj = os.path.abspath(a.baserom)
+        sha1 = hashlib.sha1(dol_bytes).hexdigest()
         seed = open(a.seed).read()
         if a.decomp_elf:
             seed = heal_seed(seed, a.decomp_elf)
@@ -99,7 +132,7 @@ def main():
             "name: PsoV3\nobject: %s\nhash: %s\nsymbols: %s\nsplits: %s\n"
             "detect_objects: true\ndetect_strings: false\nwrite_asm: false\n"
             "modules:\n- object: %s\n  hash: %s\n  name: movie\n  symbols: %s\n  splits: %s\n" % (
-                os.path.abspath(a.baserom), sha1,
+                dol_obj, sha1,
                 os.path.join(work, "symbols.txt"), os.path.join(work, "splits.txt"),
                 os.path.abspath(a.movie), movie_sha1,
                 os.path.join(work, "movie", "symbols.txt"), os.path.join(work, "movie", "splits.txt")))
