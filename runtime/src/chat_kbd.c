@@ -25,6 +25,7 @@
 #include "chat_kbd.h"
 #include "runtime.h"
 #include "settings.h"
+#include "game_addrs_generated.h"  /* keyboard tables and functions, resolved by name */
 
 #define VCHAN 3
 #define MAX_STEPS 512
@@ -113,8 +114,8 @@ static int chat_thread(void* arg) {
         }
         /* the game's own US layout (the tables are the game's data, read from guest memory, never stored) */
         uint8_t lower[0x80], upper[0x80];
-        mem_read_bytes(0x8049E378u, lower, sizeof lower);
-        mem_read_bytes(0x8049E3F8u, upper, sizeof upper);
+        mem_read_bytes(KBD_US_UNSHIFTED, lower, sizeof lower);
+        mem_read_bytes(KBD_US_SHIFTED, upper, sizeof upper);
         static ChatStep steps[MAX_STEPS];
         int dropped = 0;
         int n = chat_steps_from_text(lower, upper, text, steps, MAX_STEPS, &dropped);
@@ -176,9 +177,9 @@ int platform_text_input(const char* header, char* out, size_t n) {
 #endif
 
 /* ---------------------------------------------------------------- the keyboard library, channel 3 */
-void f_803F1548_orig(Cpu* c);
-void f_803F1604_orig(Cpu* c);
-void f_803F0E90_orig(Cpu* c);
+void FN_KBD_GET_LAYOUT_ORIG(Cpu* c);
+void FN_KBD_POLL_ORIG(Cpu* c);
+void FN_KBD_RESET_ORIG(Cpu* c);
 
 int chat_keyboard_open(void) { return atomic_load(&g_in_kbd); }
 
@@ -186,13 +187,13 @@ static int virtual_chan(Cpu* c) { return atomic_load(&g_online) && (int32_t)c->r
 
 /* 0x803F1548(channel): the keyboard's layout */
 void hle_kbd_type(Cpu* c) {
-    if (!virtual_chan(c)) { f_803F1548_orig(c); return; }
+    if (!virtual_chan(c)) { FN_KBD_GET_LAYOUT_ORIG(c); return; }
     c->r[3] = 1;  /* US */
 }
 
 /* 0x803F1604(channel, out): 0 and the codes held now (out may be 0) */
 void hle_kbd_read(Cpu* c) {
-    if (!virtual_chan(c)) { f_803F1604_orig(c); return; }
+    if (!virtual_chan(c)) { FN_KBD_POLL_ORIG(c); return; }
     unsigned h = atomic_load(&g_held);
     uint8_t codes[4] = {0, 0, 0, 0};
     if (h & 0xFF) {
@@ -207,6 +208,6 @@ void hle_kbd_read(Cpu* c) {
 
 /* 0x803F0E90(channel, callback): starts the keyboard detection on a channel; nothing to start for ours */
 void hle_kbd_detect(Cpu* c) {
-    if (!virtual_chan(c)) { f_803F0E90_orig(c); return; }
+    if (!virtual_chan(c)) { FN_KBD_RESET_ORIG(c); return; }
     c->r[3] = 0;
 }

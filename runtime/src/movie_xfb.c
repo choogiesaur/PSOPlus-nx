@@ -18,9 +18,8 @@
 #include <string.h>
 
 #include "runtime.h"
+#include "game_addrs_generated.h"  /* MOVIE_W_ADDR/MOVIE_H_ADDR (movie_pending_frame_*), by name */
 
-#define MOVIE_W_ADDR 0x805D56A4u  /* the frame's width and height (0x80143C94, from movie.rel) */
-#define MOVIE_H_ADDR 0x805D56A8u
 #define PIC_W 640
 #define PIC_H 480
 #define NSLOTS 3

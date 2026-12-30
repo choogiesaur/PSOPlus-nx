@@ -26,28 +26,24 @@
 #include "ppc.h"
 #include "runtime.h"
 #include "settings.h"
+#include "game_addrs_generated.h"  /* camera globals and functions, resolved by name */
 
-void f_8006D6DC_orig(Cpu* c);  /* TCameraFollow::update_follow_motion_state (generated) */
-void f_8006D95C_orig(Cpu* c);  /* TCameraFollow::calc_follow_position */
-void f_801A6A5C_orig(Cpu* c);  /* map_c_stick_to_buttons */
+void FN_CAM_UPDATE_MOTION_ORIG(Cpu* c);  /* TCameraFollow::update_follow_motion_state */
+void FN_CAM_CALC_POS_ORIG(Cpu* c);       /* TCameraFollow::calc_follow_position */
+void FN_MAP_CSTICK_ORIG(Cpu* c);         /* map_c_stick_to_buttons */
 
-/* game globals (r13 = 0x805DA600) */
-#define FOLLOW_VTABLE       0x80488E00u  /* __vt__13TCameraFollow: TCameraFollow itself, not a subclass */
-#define CAM_REGISTRY        0x80488A58u  /* camera_controller_registry[13] */
-#define CAM_VIEW_CONTROLLER 0x804FF628u  /* TCameraCtrl::view_state.controller (u8): the active registry index */
-#define CAM_OVERRIDE_FLAGS  0x805D4E20u  /* camera_override_flags (u8): the quest camera opcodes' fixed poses */
-#define SPLIT_SELECTOR      0x805D34B8u  /* camera_split_screen_selector: is_split_screen 0x80019690 is "not 1" */
-#define LOCAL_CLIENT_ID     0x805D53A0u
-#define PADS                0x8050E228u  /* controller_input_state.controllers[4] (0x8050E208 + 0x20), 0x50 each */
+/* game globals (r13 = 0x805DA600); the addresses are resolved by name in game_addrs_generated.h:
+ * FOLLOW_VTABLE __vt__9TCamZelda, CAM_REGISTRY camera_controller_registry[13],
+ * CAM_VIEW_CONTROLLER view_state.controller (u8, active registry index),
+ * CAM_OVERRIDE_FLAGS camera_override_flags (u8), SPLIT_SELECTOR split_screen_view_count,
+ * LOCAL_CLIENT_ID local_client_id, PADS controller_input_state.controllers[4] (+0x20). */
 #define PAD_SIZE            0x50u
 #define PAD_CSTICK_X        0x18u        /* s16 */
 #define PAD_CSTICK_Y        0x1Au        /* s16, -substickY */
 /* game functions: TWindowCtrl's own "is the player in a window" tests (TWindowCtrlMain hides the
- * lock-on window on the same four) */
-#define FN_HAS_ACTIVE_MENU  0x8024AF74u  /* has_player_active_menu(client): the main menu (and its submenus) */
-#define FN_IS_SUPPRESSED    0x8024B054u  /* is_slot_visible(client): the player's windows suppressed (shops, counters) */
-#define FN_HAS_SHORT_LIST   0x8024AFB8u  /* has_client_short_list(this, client): word select and the short lists */
-#define FN_CHAT_IN_USE      0x8024A314u  /* is_chat_window_in_use() */
+ * lock-on window on the same four). FN_HAS_ACTIVE_MENU (has_player_active_menu), FN_IS_SUPPRESSED
+ * (is_slot_suppressed), FN_HAS_SHORT_LIST (has_client_short_list) and FN_CHAT_IN_USE
+ * (is_chat_window_in_use) are resolved by name in game_addrs_generated.h. */
 
 /* TCameraController / TCameraFollow (0x110 bytes) */
 #define CAM_VTABLE      0x18u
@@ -179,7 +175,7 @@ static int stick_holds(void) { return g_used && vi_field_count() - g_used <= CAM
 void hle_cam_motion(Cpu* c) {
     uint32_t cam = c->r[3];
     if (!enabled() || not_eligible(cam)) {
-        f_8006D6DC_orig(c);
+        FN_CAM_UPDATE_MOTION_ORIG(c);
         return;
     }
     uint32_t yaw = ld32r(cam + CAM_YAW), motion = ld32r(cam + CAM_MOTION), follow = ld32r(cam + CAM_FOLLOW_FL);
@@ -187,11 +183,11 @@ void hle_cam_motion(Cpu* c) {
      * that value, new since our last frame, resets the eye height too */
     if (yaw != g_last_yaw && yaw == ld32r(ld32r(cam + CAM_ACTOR) + PL_ROT_Y) + 0x8000u) g_height = 0.0f;
     if (!stick_holds()) {
-        f_8006D6DC_orig(c);
+        FN_CAM_UPDATE_MOTION_ORIG(c);
         return;
     }
     st32r(cam + CAM_IDLE, 0);
-    f_8006D6DC_orig(c);
+    FN_CAM_UPDATE_MOTION_ORIG(c);
     if (!(motion == 1 && (follow & 1))) st32r(cam + CAM_YAW, yaw);
 }
 
@@ -199,13 +195,13 @@ void hle_cam_motion(Cpu* c) {
 void hle_cam_position(Cpu* c) {
     uint32_t cam = c->r[3];
     if (!enabled()) {
-        f_8006D95C_orig(c);
+        FN_CAM_CALC_POS_ORIG(c);
         return;
     }
     uint32_t why = not_eligible(cam), now = vi_field_count();
     if (why) {
         set_owner(OWN_GAME, why);
-        f_8006D95C_orig(c);
+        FN_CAM_CALC_POS_ORIG(c);
         return;
     }
     uint32_t actor = ld32r(cam + CAM_ACTOR);
@@ -228,7 +224,7 @@ void hle_cam_position(Cpu* c) {
      * only, and the game's value is put back after */
     uint32_t eye_y = ld32r(cam + CAM_EYE_Y);
     st32r(cam + CAM_EYE_Y, f32_as_u32(u32_as_f32(eye_y) + g_height));
-    f_8006D95C_orig(c);
+    FN_CAM_CALC_POS_ORIG(c);
     st32r(cam + CAM_EYE_Y, eye_y);
     g_last_yaw = ld32r(cam + CAM_YAW);
 }
@@ -241,7 +237,7 @@ void hle_cam_cstick(Cpu* c) {
         g_latch = 0;
         g_height = 0.0f;  /* the option off resets the height */
         if (g_owner != OWN_GAME) set_owner(OWN_GAME, 0);
-        f_801A6A5C_orig(c);
+        FN_MAP_CSTICK_ORIG(c);
         return;
     }
     if (g_owner != OWN_GAME && vi_field_count() - g_stamp > STALE_FIELDS) {
@@ -258,5 +254,5 @@ void hle_cam_cstick(Cpu* c) {
             g_latch = 0;
         }
     }
-    f_801A6A5C_orig(c);
+    FN_MAP_CSTICK_ORIG(c);
 }

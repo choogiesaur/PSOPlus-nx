@@ -17,9 +17,10 @@
 
 #include "ppc.h"
 #include "runtime.h"
+#include "game_addrs_generated.h"  /* WriteMTXPS* originals, resolved by name */
 
-void f_8038EA3C_orig(Cpu* c);
-void f_8038EA70_orig(Cpu* c);
+void FN_WRITE_MTX_PS4X3_ORIG(Cpu* c);
+void FN_WRITE_MTX_PS3X3_ORIG(Cpu* c);
 
 static inline double f32_at(uint32_t ea) { return (double)u32_as_f32(ld32r(ea)); }
 
@@ -37,7 +38,7 @@ static inline void pipe_copy(uint32_t src, int n) {
 
 void hle_WriteMTXPS4x3(Cpu* c) {
     uint32_t src = c->r[3], dst = c->r[4];
-    if (c->gqr[0] != 0 || !ppc_is_pipe(dst) || !guest_span_ok(src, 48)) { f_8038EA3C_orig(c); return; }
+    if (c->gqr[0] != 0 || !ppc_is_pipe(dst) || !guest_span_ok(src, 48)) { FN_WRITE_MTX_PS4X3_ORIG(c); return; }
     pipe_copy(src, 12);
     for (int i = 0; i < 6; i++) {  /* f0-f5 = the six float pairs */
         c->f[i].ps0 = f32_at(src + 8u * (uint32_t)i);
@@ -47,7 +48,7 @@ void hle_WriteMTXPS4x3(Cpu* c) {
 
 void hle_WriteMTXPS3x3(Cpu* c) {
     uint32_t src = c->r[3], dst = c->r[4];
-    if (c->gqr[0] != 0 || !ppc_is_pipe(dst) || !guest_span_ok(src, 48)) { f_8038EA70_orig(c); return; }
+    if (c->gqr[0] != 0 || !ppc_is_pipe(dst) || !guest_span_ok(src, 48)) { FN_WRITE_MTX_PS3X3_ORIG(c); return; }
     for (int row = 0; row < 3; row++) {  /* each row of the 3x4 source: its first three floats */
         uint32_t r = src + 16u * (uint32_t)row;
         pipe_copy(r, 3);

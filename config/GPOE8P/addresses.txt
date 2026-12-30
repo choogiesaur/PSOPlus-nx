@@ -1,10 +1,10 @@
 # Every hard-coded PsoV3.dol address in runtime/ (tools/preflight.py "addresses"), with its evidence.
-# NOTE: the game_addrs.h, pso_wide.c/.h and cull.c addresses (and the recompiled functions those
-# two hooks call) are no longer hard-coded in runtime/ -- they are resolved by name from the DOL's
-# symbol map (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h); see
-# docs/self-healing-addresses.md. Their entries are kept below as provenance for the names used there.
-# Still to fold: cam_stick.c, chat_kbd.c, movie_xfb.c, hle_gx.c, frame_pacing.c (literals and/or
-# f_<addr> calls), net_native.c (online, out of scope), and movie_mpeg.c (needs the movie.rel map).
+# NOTE: most of runtime/'s hard-coded guest addresses (and the recompiled functions the hooks call)
+# are no longer literals -- they are resolved by name from the DOL's symbol map
+# (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h); see docs/self-healing-addresses.md.
+# Folded: game_addrs.h, pso_wide.c/.h, cull.c, cam_stick.c, chat_kbd.c, movie_xfb.c, hle_gx.c,
+# frame_pacing.c. Still to fold: net_native.c (online, out of scope) and movie_mpeg.c (needs the
+# movie.rel symbol map). Entries below are kept as provenance for the names used in the manifest.
 # ADDRESS # where it is used: how it was found
 803707CC # game_addrs.h FN_DecrementerExceptionCallback: decomp-toolkit name and Dolphin signature (analysis/sig.txt)
 80371844 # game_addrs.h FN_OSSaveContext: Dolphin signature; hle.txt

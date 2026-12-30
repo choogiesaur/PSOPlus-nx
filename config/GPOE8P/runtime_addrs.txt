@@ -82,3 +82,37 @@ RET_DRAW_GINJA_MODEL_28    = draw_ginja_model + 0x28
 RET_DRAW_GINJA_MODEL_2C    = draw_ginja_model + 0x2C
 RET_DRAW_GINJA_LISTS_20    = draw_ginja_model_lists + 0x20
 RET_DRAW_GINJA_LISTS_34    = draw_ginja_model_lists + 0x34
+
+# --- Camera c-stick hook (runtime/src/cam_stick.c) ---
+FOLLOW_VTABLE       = __vt__9TCamZelda
+CAM_REGISTRY        = camera_controller_registry
+CAM_VIEW_CONTROLLER = view_state__11TCameraCtrl
+CAM_OVERRIDE_FLAGS  = camera_override_flags
+SPLIT_SELECTOR      = split_screen_view_count
+LOCAL_CLIENT_ID     = local_client_id
+PADS                = controller_input_state + 0x20   # controllers[4]
+FN_HAS_ACTIVE_MENU  = has_player_active_menu__11TWindowCtrlFl
+FN_IS_SUPPRESSED    = is_slot_suppressed__11TWindowCtrlFl
+FN_HAS_SHORT_LIST   = has_client_short_list__11TWindowCtrlFl
+FN_CHAT_IN_USE      = is_chat_window_in_use__11TWindowCtrlFv
+FN_CAM_UPDATE_MOTION_ORIG = orig update_follow_motion_state__9TCamZeldaFv
+FN_CAM_CALC_POS_ORIG      = orig calc_follow_position__9TCamZeldaFv
+FN_MAP_CSTICK_ORIG        = orig map_c_stick_to_buttons__FP22ControllerInputContextssl
+
+# --- Keyboard chat hook (runtime/src/chat_kbd.c) ---
+KBD_US_UNSHIFTED        = keyboard_us_unshifted_map
+KBD_US_SHIFTED          = keyboard_us_shifted_map
+FN_KBD_GET_LAYOUT_ORIG  = orig get_keyboard_port_layout
+FN_KBD_POLL_ORIG        = orig poll_keyboard_port
+FN_KBD_RESET_ORIG       = orig reset_keyboard_port
+
+# --- Movie frame size (runtime/src/movie_xfb.c) ---
+MOVIE_W_ADDR = movie_pending_frame_width
+MOVIE_H_ADDR = movie_pending_frame_height
+
+# --- GX paired-single matrix writes (runtime/src/hle_gx.c) ---
+FN_WRITE_MTX_PS4X3_ORIG = orig WriteMTXPS4x3
+FN_WRITE_MTX_PS3X3_ORIG = orig WriteMTXPS3x3from3x4
+
+# --- Frame pacing (runtime/src/frame_pacing.c) ---
+FN_PRESENT_FRAME_ORIG = orig present_frame_and_wait_vsync

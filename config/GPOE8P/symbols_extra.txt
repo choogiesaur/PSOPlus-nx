@@ -33,3 +33,36 @@ prepare_ginja_model = .text:0x803DC600; // type:function size:0x6C
 end_ginja_model_draw = .text:0x803DC6F4; // type:function size:0x78
 invalidate_ginja_inherited_state = .text:0x803DC41C; // type:function size:0x44
 set_ginja_vertex_arrays = .text:0x803DC3BC; // type:function size:0x60
+
+// Camera c-stick hook (runtime/src/cam_stick.c).
+update_follow_motion_state__9TCamZeldaFv = .text:0x8006D6DC; // type:function size:0x280
+calc_follow_position__9TCamZeldaFv = .text:0x8006D95C; // type:function size:0x5B4
+map_c_stick_to_buttons__FP22ControllerInputContextssl = .text:0x801A6A5C; // type:function size:0x2B4
+has_player_active_menu__11TWindowCtrlFl = .text:0x8024AF74; // type:function size:0x44
+is_slot_suppressed__11TWindowCtrlFl = .text:0x8024B054; // type:function size:0x60
+has_client_short_list__11TWindowCtrlFl = .text:0x8024AFB8; // type:function size:0x9C
+is_chat_window_in_use__11TWindowCtrlFv = .text:0x8024A314; // type:function size:0x64
+camera_controller_registry = .data:0x80488A58; // type:object size:0x34
+__vt__9TCamZelda = .data:0x80488E00; // type:object size:0x3C
+view_state__11TCameraCtrl = .bss:0x804FF628; // type:object size:0xC
+camera_override_flags = .sbss:0x805D4E20; // type:object size:0x1
+local_client_id = .sbss:0x805D53A0; // type:object size:0x4
+controller_input_state = .bss:0x8050E208; // type:object size:0x1B0
+
+// Keyboard chat hook (runtime/src/chat_kbd.c).
+keyboard_us_unshifted_map = .data:0x8049E378; // type:object size:0x80
+keyboard_us_shifted_map = .data:0x8049E3F8; // type:object size:0x80
+get_keyboard_port_layout = .text:0x803F1548; // type:function size:0xBC
+poll_keyboard_port = .text:0x803F1604; // type:function size:0x11C
+reset_keyboard_port = .text:0x803F0E90; // type:function size:0x30
+
+// Movie frame size (runtime/src/movie_xfb.c).
+movie_pending_frame_width = .sbss:0x805D56A4; // type:object size:0x4
+movie_pending_frame_height = .sbss:0x805D56A8; // type:object size:0x4
+
+// GX paired-single matrix writes (runtime/src/hle_gx.c).
+WriteMTXPS4x3 = .text:0x8038EA3C; // type:function size:0x34
+WriteMTXPS3x3from3x4 = .text:0x8038EA70; // type:function size:0x44
+
+// Frame pacing (runtime/src/frame_pacing.c).
+present_frame_and_wait_vsync = .text:0x803DCF2C; // type:function size:0x10C

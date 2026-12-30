@@ -27,7 +27,7 @@
 #include "net_native.h"
 #include "settings.h"
 
-void f_803DCF2C_orig(Cpu* c);  /* the game's display flip (generated) */
+void FN_PRESENT_FRAME_ORIG(Cpu* c);  /* the game's display flip (generated) */
 
 /* the checksum of 1 MB block `blk` of guest RAM (SR_RAMHASH; netplay.c's per-frame state checksum) */
 uint32_t ram_block_hash(uint32_t blk) {
@@ -169,7 +169,7 @@ void hle_frame_end(Cpu* c) {
         g_work_ns += idle < busy ? busy - idle : 0;
         atomic_fetch_add_explicit(&g_work_total_ns, idle < busy ? busy - idle : 0, memory_order_relaxed);
     }
-    f_803DCF2C_orig(c);  /* the game's own flip: waits for its retraces */
+    FN_PRESENT_FRAME_ORIG(c);  /* the game's own flip: waits for its retraces */
     g_last_return_ns = platform_now_ns();
     idle_at_return = sched_idle_total();
     net_frame(c);  /* online: sends what is queued, delivers receive callbacks (net_native.c); nothing when offline */
