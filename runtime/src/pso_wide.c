@@ -47,15 +47,13 @@
 #include "runtime.h"
 #include "settings.h"
 
-void f_803D676C_orig(Cpu* c);
-void f_803E20B0_orig(Cpu* c);
+void FN_SET_FOV_ORIG(Cpu* c);
+void FN_LOAD_SS_ORIG(Cpu* c);
 void gx_host_mark(const uint8_t* b, int n);  /* gx_fifo.c */
 
 /* RADAR_PROJ_RETURN, FOV_ANGLE_SCALE, VIEW_COUNT, WIDE_SCENE_PROJ, WIDE_GX_RENDER_MODE,
  * WIDE_RENDER_RET and WIDE_RECURSE_RET are resolved by name in game_addrs_generated.h
  * (via pso_wide.h), so a rebuilt DOL heals them. See docs/self-healing-addresses.md. */
-#define VIEWPORT_STATES   0x80518730u  /* TWindowCtrlMain::viewport_states[6], 0x1C each (read by update_fade_alphas
-                                        * 0x8024CCDC): +0x0C left, +0x18 bottom of the 3D view's box */
 
 static int wide_on(void) { return settings_wide_k() > 1.0f; }
 
@@ -124,20 +122,20 @@ const HudRules* pso_hud_rules(void) {
 void hle_wide_perspective(Cpu* c) {
     g_proj_calls++;
     float k = settings_wide_k();
-    if (!(k > 1.0f) || c->lr == RADAR_PROJ_RETURN) { f_803D676C_orig(c); return; }
+    if (!(k > 1.0f) || c->lr == RADAR_PROJ_RETURN) { FN_SET_FOV_ORIG(c); return; }
     float s = u32_as_f32(ld32r(FOV_ANGLE_SCALE));
     int32_t fov = (int32_t)c->r[3];
     float aspect = (float)c->f[1].ps0;
     c->r[3] = (uint32_t)wide_fov_for(fov, k, s);
     c->f[1].ps0 = (double)(aspect * k);
-    f_803D676C_orig(c);
+    FN_SET_FOV_ORIG(c);
     g_proj_widened++;
     mark(WIDE_MARK_PROJ, 0, 0, 0, 0);
 }
 
 /* ---- 3. the screen space matrix ---- */
 void hle_screen_space_matrix(Cpu* c) {
-    f_803E20B0_orig(c);
+    FN_LOAD_SS_ORIG(c);
     if (!wide_on()) return;
     g_ss_loads++;
     /* the matrix depends only on the current projection's aspect and screen scale and the frame buffer

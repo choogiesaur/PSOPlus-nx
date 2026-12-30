@@ -28,11 +28,12 @@
 #include "ppc.h"
 #include "runtime.h"
 #include "settings.h"
+#include "game_addrs_generated.h"  /* ginja draw functions and return addresses, resolved by name */
 
-void f_803DB510_orig(Cpu* c);
-void f_803DC76C(Cpu* c);
-void f_803DC600(Cpu* c);
-void f_803DC6F4(Cpu* c);
+void FN_DRAW_GINJA_MODEL_ORIG(Cpu* c);
+void FN_LOAD_GINJA_MATRICES(Cpu* c);
+void FN_PREPARE_GINJA_MODEL(Cpu* c);
+void FN_END_GINJA_MODEL_DRAW(Cpu* c);
 
 #define CULL_SLOTS 16384  /* power of two */
 typedef struct {
@@ -188,14 +189,14 @@ static int model_hidden(Cpu* c, uint32_t model) {
     return 1;
 }
 
-void f_803DC41C(Cpu* c);
-void f_803DC3BC(Cpu* c);
+void FN_INVALIDATE_GINJA_STATE(Cpu* c);
+void FN_SET_GINJA_VERTEX_ARRAYS(Cpu* c);
 
 void hle_ModelDraw(Cpu* c) {
-    if (!cull_enabled()) { f_803DB510_orig(c); return; }
+    if (!cull_enabled()) { FN_DRAW_GINJA_MODEL_ORIG(c); return; }
     g_cull_models++;
     uint32_t model = c->r[3];
-    if (!model_hidden(c, model)) { f_803DB510_orig(c); return; }
+    if (!model_hidden(c, model)) { FN_DRAW_GINJA_MODEL_ORIG(c); return; }
     g_cull_skipped++;
     /* 803DB510 without its meshes: the matrix load (803DC76C), the state set (803DC600) and restore
      * (803DC6F4) stay, and of 803DC460 the part before the meshes: 803DC41C (state bits) and, when
@@ -206,19 +207,19 @@ void hle_ModelDraw(Cpu* c) {
     st32r(sp + 4u, lr); st32r(sp - 0x10u + 0xCu, r31);  /* 803DB518 / 803DB51C */
     c->r[31] = model;
     c->r[3] = 0;
-    c->lr = 0x803DB52Cu; f_803DC76C(c);
-    c->lr = 0x803DB530u; f_803DC600(c);
+    c->lr = RET_DRAW_GINJA_MODEL_1C; FN_LOAD_GINJA_MATRICES(c);
+    c->lr = RET_DRAW_GINJA_MODEL_20; FN_PREPARE_GINJA_MODEL(c);
     {
         uint32_t sp1 = c->r[1];
         c->r[1] = sp1 - 0x20u; st32r(c->r[1], sp1);
-        st32r(sp1 + 4u, 0x803DB538u);  /* 803DC468: its return address */
-        c->lr = 0x803DC480u; f_803DC41C(c);
+        st32r(sp1 + 4u, RET_DRAW_GINJA_MODEL_28);  /* 803DC468: its return address */
+        c->lr = RET_DRAW_GINJA_LISTS_20; FN_INVALIDATE_GINJA_STATE(c);
         uint32_t arrays = ld32(model + 0x00u);  /* 803DC480: lwz r0,0(r31) */
-        if (arrays) { c->r[3] = arrays; c->lr = 0x803DC494u; f_803DC3BC(c); }
+        if (arrays) { c->r[3] = arrays; c->lr = RET_DRAW_GINJA_LISTS_34; FN_SET_GINJA_VERTEX_ARRAYS(c); }
         c->r[1] = sp1;
         c->r[31] = model;
     }
-    c->lr = 0x803DB53Cu; f_803DC6F4(c);
+    c->lr = RET_DRAW_GINJA_MODEL_2C; FN_END_GINJA_MODEL_DRAW(c);
     c->r[31] = r31;
     c->r[0] = lr;  /* 803DB540-803DB548: lr and r1 as the original leaves them */
     c->lr = lr;

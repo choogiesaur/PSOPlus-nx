@@ -121,14 +121,17 @@ def main(argv):
                 errors.append("%s:%d: no '=' in %r" % (args.manifest, lineno, raw.strip()))
                 continue
             name, rhs = (s.strip() for s in line.split("=", 1))
-            # NAME = orig SYM  ->  f_<addr>_orig token
-            m = re.match(r"^orig\s+([A-Za-z_$@][\w$@]*)$", rhs)
+            # NAME = orig SYM  ->  f_<addr>_orig token (the recompiler's kept original of
+            # an hle.txt-replaced function); NAME = func SYM -> f_<addr> (a plain recompiled
+            # function the hook code calls directly). Both heal with the symbol's address.
+            m = re.match(r"^(orig|func)\s+([A-Za-z_$@][\w$@]*)$", rhs)
             if m:
-                addr = resolve(m.group(1))
+                addr = resolve(m.group(2))
                 if addr is None:
-                    errors.append("%s:%d: unknown symbol %r" % (args.manifest, lineno, m.group(1)))
+                    errors.append("%s:%d: unknown symbol %r" % (args.manifest, lineno, m.group(2)))
                     continue
-                lines.append("#define %-32s f_%08X_orig" % (name, addr))
+                suffix = "_orig" if m.group(1) == "orig" else ""
+                lines.append("#define %-32s f_%08X%s" % (name, addr, suffix))
                 continue
             # NAME = SYM [ +/- 0xNN ]
             m = re.match(r"^([A-Za-z_$@][\w$@]*)\s*(?:([+-])\s*0x([0-9A-Fa-f]+))?$", rhs)

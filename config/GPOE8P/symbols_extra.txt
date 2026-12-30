@@ -21,3 +21,15 @@ active_gx_render_mode = .sbss:0x805D7734; // type:object size:0x4 data:4byte
 tl_su = .sbss:0x805D6340; // type:object size:0x4 data:4byte
 split_screen_view_count = .sdata:0x805D34B8; // type:object size:0x4 data:4byte
 fov_angle_scale = .sdata2:0x805E0E18; // type:object size:0x4 data:float
+viewport_states__15TWindowCtrlMain = .bss:0x80518730; // type:object size:0xA8 data:4byte
+set_perspective_projection_from_fov = .text:0x803D676C; // type:function size:0x58
+load_screen_space_matrix = .text:0x803E20B0; // type:function size:0x40
+
+// Ginja model-draw culling hook (runtime/src/cull.c).
+draw_ginja_model = .text:0x803DB510; // type:function size:0x40
+draw_ginja_model_lists = .text:0x803DC460; // type:function size:0x1A0
+load_ginja_model_matrices = .text:0x803DC76C; // type:function size:0x94
+prepare_ginja_model = .text:0x803DC600; // type:function size:0x6C
+end_ginja_model_draw = .text:0x803DC6F4; // type:function size:0x78
+invalidate_ginja_inherited_state = .text:0x803DC41C; // type:function size:0x44
+set_ginja_vertex_arrays = .text:0x803DC3BC; // type:function size:0x60

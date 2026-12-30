@@ -40,6 +40,8 @@ NAME = symbol + 0xNN     ... plus a byte offset (an interior point / return addr
 NAME = symbol - 0xNN     ... minus a byte offset
 NAME = orig symbol       NAME = f_<address>_orig  (the recompiler's copy of an
                          hle.txt-replaced function, used by hle_misc.c as the fallback)
+NAME = func symbol       NAME = f_<address>  (a recompiled function the hook code calls
+                         directly, e.g. the ginja draw calls in cull.c)
 ```
 
 The offset forms matter for the rest of the runtime (see *Extending* below): a hard-coded

@@ -1,7 +1,10 @@
 # Every hard-coded PsoV3.dol address in runtime/ (tools/preflight.py "addresses"), with its evidence.
-# NOTE: the game_addrs.h addresses are no longer hard-coded in runtime/ -- they are resolved by name
-# from the DOL's symbol map (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h); see
+# NOTE: the game_addrs.h, pso_wide.c/.h and cull.c addresses (and the recompiled functions those
+# two hooks call) are no longer hard-coded in runtime/ -- they are resolved by name from the DOL's
+# symbol map (config/GPOE8P/runtime_addrs.txt -> game_addrs_generated.h); see
 # docs/self-healing-addresses.md. Their entries are kept below as provenance for the names used there.
+# Still to fold: cam_stick.c, chat_kbd.c, movie_xfb.c, hle_gx.c, frame_pacing.c (literals and/or
+# f_<addr> calls), net_native.c (online, out of scope), and movie_mpeg.c (needs the movie.rel map).
 # ADDRESS # where it is used: how it was found
 803707CC # game_addrs.h FN_DecrementerExceptionCallback: decomp-toolkit name and Dolphin signature (analysis/sig.txt)
 80371844 # game_addrs.h FN_OSSaveContext: Dolphin signature; hle.txt
@@ -22,3 +25,10 @@
 8022A8B4 # pso_wide.c: return address of render_nodes' render call (bctrl at 0x8022A8B0)
 8022A8BC # pso_wide.c: return address of render_nodes' recursive call (bl at 0x8022A8B8)
 805D34B8 # pso_wide.c VIEW_COUNT: camera_split_screen_selector (1, or 2 to 4 in split screen), read by TCameraCtrl::get_view_count 0x8006B330 (lwz r3,-0x7148(r13)); decomp symbol map
+80518730 # pso_wide.c VIEWPORT_STATES: TWindowCtrlMain::viewport_states[6] (0x1C each), read by update_fade_alphas 0x8024CCDC
+803DB52C # cull.c RET_DRAW_GINJA_MODEL_1C: draw_ginja_model 0x803DB510 +0x1C (return after load_ginja_model_matrices)
+803DB530 # cull.c RET_DRAW_GINJA_MODEL_20: draw_ginja_model +0x20 (return after prepare_ginja_model)
+803DB538 # cull.c RET_DRAW_GINJA_MODEL_28: draw_ginja_model +0x28 (stored return into draw_ginja_model_lists)
+803DB53C # cull.c RET_DRAW_GINJA_MODEL_2C: draw_ginja_model +0x2C (return after end_ginja_model_draw)
+803DC480 # cull.c RET_DRAW_GINJA_LISTS_20: draw_ginja_model_lists 0x803DC460 +0x20 (return after invalidate_ginja_inherited_state)
+803DC494 # cull.c RET_DRAW_GINJA_LISTS_34: draw_ginja_model_lists +0x34 (return after set_ginja_vertex_arrays)
