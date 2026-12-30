@@ -3,9 +3,10 @@
 
 usage: python tools/import_gci.py CARD.raw FILE.gci [FILE.gci ...] [--out NEW.raw]
 
-The card image is a standard 4 Mbit GameCube card (the layout Dolphin's .raw files use): block 0
-header, blocks 1-2 directory, blocks 3-4 block allocation table (BAT), data from block 5. A file on
-the card with the same game code, maker code and file name as an imported one is replaced.
+The card image is a standard GameCube card of any supported size, 4 to 64 Mbit (the layout Dolphin's
+.raw files use): block 0 header, blocks 1-2 directory, blocks 3-4 block allocation table (BAT), data
+from block 5. A file on the card with the same game code, maker code and file name as an imported one
+is replaced. To grow a card that is out of blocks, see resize_card.py.
 
 PSO saves are tied to the card they were made on: PSO_SYSTEM carries the card's serial (from the
 header) and a CRC-32 over it. As Dolphin's memory card manager does on import
